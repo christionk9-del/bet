@@ -1,0 +1,30 @@
+Pre-registered holdout tests (written 2026-11-23 before the Sep 21 - Nov 22 holdout was scored)
+H1  ANY side, ask 0.85-0.99, 1-14 min left, UTC hours 05-08, first qualifying entry per window, hold
+H2  ANY side, ask 0.85-0.99, 1-14 min left, UTC hours 06-08
+H0  ANY side, ask 0.85-0.99, 1-14 min left, all hours (baseline)
+Pass: H1 return per $1 > 1.00 with 90% bootstrap range above 1.00.
+
+S1 (written before scoring): speed rule on Mar-Sep 2026 Kalshi BTC 15-min taker trades, 8 days with Coinbase ticks.
+   Fair = settlement-accurate fair_up (60 s averages) from Coinbase price `lat` seconds before the trade, sigma from
+   trailing 60 x 1-min Coinbase returns. Bet = first taker buy per window with edge >= 0.10 after fee, 1-14 min left,
+   price 0.10-0.90. Pass: at lat = 1 s, return per $1 > 1 with 90% bootstrap range above 1.
+
+RESULTS (scored once)
+H1 overnight favorites, holdout Sep 21 - Nov 22: 955 bets $1.005 (90% 0.983-1.026)  -> FAIL
+H2 06-08 UTC: 700 bets $0.997 (0.971-1.021)                                       -> FAIL
+H0 all hours: 5956 bets $0.984 (0.975-0.993)
+S1 speed rule, 8 tick days Apr-Sep, 1 s delay, edge >= 0.10: 218 bets $1.015 (0.873-1.163) -> FAIL
+Context: all Mar-Sep trades, takers $0.969 per $1, makers $1.005 per $1.
+
+N1 (written before scoring new data): NDX dip-put, OPEN trigger only, 0.75%, checks 9:35 and hourly :45 until 15:30,
+   ATM, settle at 4pm close. On days outside Oct 2024 - Feb 2026, the ATM put's average payoff must beat the ATM
+   call's (put/call > 1.0) with the 90% bootstrap range above 1.0.
+
+N2 (written before Kalshi prices were pulled; NDX moves on these days were already seen in N1): on Feb-Nov 2026
+   OPEN-trigger signal days, buy NO on the 4pm KXNASDAQ100U strike ~1% below the index at the real NO ask.
+   Pass: return per $1 > 1 with 90% bootstrap range above 1. (0%, 0.5%, 1.5% shown for context.)
+
+RESULTS (NDX dip-put mirror)
+N1 open trigger, Feb-Nov 2026: 64 days, put/call payoff 1.59 (90% 0.87-2.81) -> not proven (range includes 1)
+N2 Kalshi NO 1% below index, open trigger, Feb-Nov 2026: 39 bets $0.462 (0.14-0.89) -> FAIL
+   all Kalshi strikes 0-1.5% below, both triggers: $0.56-0.89 per $1 -> Kalshi prices post-dip downside richly
