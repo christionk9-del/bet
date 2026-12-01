@@ -50,7 +50,12 @@ PASS when the low end of the EV range is at or below 0.
   Check that both markets settle on the same event and rules before calling it an arb.
 - Code suggestions: point to the file and function, describe the change. The owner applies it.
 
-## 5. Limits
+## 5. Hourly loop
+See `GROK_TASKS.md` (https://raw.githubusercontent.com/christionk9-del/bet/main/GROK_TASKS.md) for what to
+scan every hour and how to post leads in `grok/inbox.md`.
+Claude's hourly results: https://raw.githubusercontent.com/christionk9-del/bet/main/scans/latest.md
+
+## 6. Limits
 - Paper first. Live orders only run on the owner's own machine with their own keys.
 - No API keys, account details or personal data are in this repo. Never ask for them, never paste them.
 - Never call a bet guaranteed. If unsure, it is probably not an edge.
