@@ -92,3 +92,13 @@ def test_event_title_overlap_is_strict():
 def test_san_and_generic_words_never_match_us_teams():
     sf = {"name": "San Francisco 49ers", "abbreviation": "sf", "alias": "49ers"}
     assert arb.team_score("Sportivo San Lorenzo", sf) == 0
+
+
+def test_sport_family_blocks_cross_sport_matches():
+    from kalshi_bot.arb import sport_family, pm_family
+    assert sport_family("KXATPCHALLENGERMATCH") == "tennis"
+    assert sport_family("KXVALORANTGAME") == "esports"
+    assert sport_family("KXEBASKETBALLGAME") == "esports"
+    assert sport_family("KXEPLGAME") == "other"
+    assert pm_family({"slug": "atc-efl2-bar-rot-2026-12-01-bar"}, {"slug": "efl2-bar-rot", "tags": [{"label": "Soccer"}]}) == "other"
+    assert pm_family({"slug": "atc-atp-sin-alc-2026-12-01"}, {"tags": [{"label": "Tennis"}]}) == "tennis"

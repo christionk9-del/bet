@@ -478,6 +478,30 @@ def kalshi_game_series(ksess):
     return out
 
 
+_FAMILIES = {
+    "tennis": ("ATP", "WTA", "ITF", "TENNIS", "CHALLENGER"),
+    "esports": ("VALORANT", "CS2", "CSGO", "LOL", "DOTA", "EBASKETBALL", "ESPORT", "OVERWATCH", "COD", "R6"),
+    "cricket": ("CRICKET", "IPL", "T20", "ODI", "BBL", "PSL"),
+}
+
+
+def sport_family(text):
+    """Coarse sport for a Kalshi ticker or a Polymarket slug/tag text: tennis, esports, cricket or other."""
+    t = re.sub(r"[^A-Z0-9]+", " ", (text or "").upper())
+    words = set(t.split())
+    for fam, keys in _FAMILIES.items():
+        if any(k in words or (len(k) > 3 and k in t) for k in keys):
+            return fam
+    return "other"
+
+
+def pm_family(pmk, e):
+    parts = [pmk.get("slug") or "", e.get("slug") or "", e.get("seriesSlug") or ""]
+    parts += [x.get("label") or "" for x in e.get("tags", []) if isinstance(x, dict)]
+    fams = {sport_family(x) for x in parts} - {"other"}
+    return fams.pop() if len(fams) == 1 else "other"
+
+
 def _title_teams_in(text, team):
     return team_score(text, team) > 0
 
@@ -516,9 +540,13 @@ def generic_game_pairs(pm, ksess, cfg, now=None, series_cache={}):
                 continue
             days = {(start.astimezone(ET) + timedelta(days=d)).strftime("%y%b%d").upper() for d in (-1, 0, 1)}
             sides = pmk.get("marketSides", [])
+            fam = pm_family(pmk, e)
             two_sided = len(sides) == 2 and all(x.get("team") for x in sides) and sides[0].get("description") not in ("Yes", "No")
             for kev in kevs:
                 if not any(d in kev["event_ticker"] for d in days):
+                    continue
+                kfam = sport_family(kev["event_ticker"].split("-")[0])
+                if kfam != fam:              # e.g. soccer "Barnet" vs a tennis player coded BAR
                     continue
                 kms = [m for m in kev.get("markets", []) if m.get("status") in ("active", "open")]
                 inst = None
