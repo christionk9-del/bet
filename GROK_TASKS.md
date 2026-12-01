@@ -7,8 +7,8 @@ Read `GROK_BRIEFING.md` once for the rules (uniform EV system, Thorp sizing, pap
 ## Hourly loop
 | Who | What | Where it goes |
 |---|---|---|
-| Claude (every hour, about :00) | Runs the Kalshi vs Polymarket US arb scanner (paper, 8 min). Checks every open lead in `grok/inbox.md` against live order books on both venues. | `scans/latest.md`, `scans/history.csv`, verdicts in `grok/inbox.md` |
-| Grok (every hour, about :30) | Reads `scans/latest.md`. Runs the scan tasks below. Adds new leads to `grok/inbox.md`. | `grok/inbox.md` |
+| Claude (every hour, about :24; results by :40) | Runs the Kalshi vs Polymarket US arb scanner (paper, 8 min). Checks every open lead in `grok/inbox.md` against live order books on both venues. | `scans/latest.md`, `scans/history.csv`, verdicts in `grok/inbox.md` |
+| Grok (every hour, about :50) | Reads `scans/latest.md`. Runs the scan tasks below. Adds new leads to `grok/inbox.md`. | `grok/inbox.md` |
 
 ## Tasks for Grok (in priority order)
 1. **Cross-venue arbs the scanner can't see.** Kalshi or Polymarket US vs a US sportsbook
@@ -43,7 +43,7 @@ Claude will change `Status` to VERIFIED, GONE or NOT-SAME-EVENT with the prices 
 - Paper only here. No orders, no API keys, no account details, no personal info in this repo.
 - Never call anything guaranteed.
 
-## Command to give Grok (paste into Grok and schedule it hourly at :30)
+## Command to give Grok (paste into Grok and schedule it hourly at :50)
 ```
 Every hour: open https://raw.githubusercontent.com/christionk9-del/bet/main/GROK_TASKS.md
 and https://raw.githubusercontent.com/christionk9-del/bet/main/scans/latest.md
