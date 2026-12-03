@@ -6,6 +6,24 @@ then the linked files. All links are raw text so you can read them directly.
 Branch: `main`
 Base: `https://raw.githubusercontent.com/christionk9-del/bet/main/`
 
+## 0. The arb system today (read this before summarizing it)
+- Setup, paper vs live, env vars, fees, risks: https://raw.githubusercontent.com/christionk9-del/bet/main/README.md
+- What it does: finds the same game on Kalshi and Polymarket US where buying one side on each venue
+  costs less than $1.00 per pair after both fees and a slippage allowance.
+- Leagues: men's only. NFL, college football, NBA and men's college basketball by default.
+  Women's leagues and any game marked women's are rejected.
+- Matcher (https://raw.githubusercontent.com/christionk9-del/bet/main/kalshi_bot/matcher.py): a pair is "verified" only when sport, league, start time
+  (within 3 hours), BOTH full team names and both venues' settlement rules all agree. Unknown sport
+  never matches. Anything not fully verified is "needs review" and is never traded.
+- Safety (https://raw.githubusercontent.com/christionk9-del/bet/main/kalshi_bot/arb.py): paper by default; live needs the --live flag AND ARB_ENABLE_LIVE=yes.
+  Max stake per arb, max open exposure, daily stake cap, daily loss limit, kill switch, and a verified
+  unwind if only one leg fills.
+- Results so far: paper scans have found 0 verified locks under $1.00 after fees. No real order has
+  been placed yet.
+- License: all rights reserved (https://raw.githubusercontent.com/christionk9-del/bet/main/LICENSE). Public to read; using or copying it needs the owner's
+  written permission. No warranty. Not financial advice.
+- Research behind the numbers in section 3: https://raw.githubusercontent.com/christionk9-del/bet/main/docs/RESEARCH.md
+
 ## 1. Your role and rules (read first)
 - Your betting-analyst instructions (uniform EV system, EV on line 1):
   https://raw.githubusercontent.com/christionk9-del/bet/main/grok_thorp_prompt.md
@@ -22,8 +40,8 @@ full Kelly f* = (p x payout - 1)/(payout - 1); default stake 1/3 Kelly, cap abou
 PASS when the low end of the EV range is at or below 0.
 
 ## 2. What the system does
-- Overview, results and how to run everything:
-  https://raw.githubusercontent.com/christionk9-del/bet/main/README.md
+- Setup and how to run the arb system: https://raw.githubusercontent.com/christionk9-del/bet/main/README.md
+- Earlier research (backtests, EV finder, up/down, combos): https://raw.githubusercontent.com/christionk9-del/bet/main/docs/RESEARCH.md
 - Kalshi / Polymarket sports and event arb bot: `kalshi_bot/arb.py`
   https://raw.githubusercontent.com/christionk9-del/bet/main/kalshi_bot/arb.py
 - Sportsbook arb scanner (The Odds API): `kalshi_bot/oddsapi_arbs.py`
