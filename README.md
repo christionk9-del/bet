@@ -73,6 +73,18 @@ refuses to start until you have checked both venues and run it with `--clear-kil
 
 Developers: `pip install -r requirements.txt pytest && python -m pytest -q tests`.
 
+## Run it from your phone
+
+Paper scans run on GitHub's servers, so you need no computer and no API keys.
+
+1. Install the **GitHub** app and sign in.
+2. Open this repo > **Actions** > **Paper scan** > **Run workflow**. Pick the minutes and tap Run.
+3. A few minutes later, open the finished run for the summary, or open `scans/latest.md`.
+
+The same scan also runs by itself every day at 7:00 AM and 4:00 PM Central. To pause it:
+Actions > Paper scan > "..." > Disable workflow. This path can never place an order: it has no
+keys. Live trading still needs your own machine (see [Live mode](#live-mode)).
+
 ## Paper mode (default)
 
 ```bash

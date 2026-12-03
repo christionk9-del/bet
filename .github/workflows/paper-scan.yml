@@ -1,0 +1,66 @@
+# Paper scan you can start from your phone: GitHub app > Actions > Paper scan > Run workflow.
+# It also runs by itself at 7:00 AM and 4:00 PM Central.
+# Paper only: no API keys, no secrets, no orders. It reads public prices and writes scans/latest.md.
+name: Paper scan
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How many minutes to scan"
+        default: "5"
+        type: choice
+        options: ["2", "5", "10", "15"]
+  schedule:
+    # Cron is UTC. Both hours are listed so one of them is 7 AM / 4 PM Central in winter and in
+    # summer; the "Right hour?" step skips the other one.
+    - cron: "0 12,13 * * *"
+    - cron: "0 21,22 * * *"
+  pull_request:
+    paths: [".github/workflows/paper-scan.yml", "scripts/hourly_scan.py"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paper-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      ARB_ENABLE_LIVE: "no"
+    steps:
+      - name: Right hour?
+        id: gate
+        run: |
+          hour=$(TZ=America/Chicago date +%H)
+          if [ "${{ github.event_name }}" != "schedule" ] || [ "$hour" = "07" ] || [ "$hour" = "16" ]; then
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "Central hour is $hour, not 07 or 16: skipping."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'yes'
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'yes'
+        with:
+          python-version: "3.12"
+      - name: Install
+        if: steps.gate.outputs.run == 'yes'
+        run: pip install -r requirements.txt
+      - name: Scan (paper only)
+        if: steps.gate.outputs.run == 'yes'
+        run: |
+          python scripts/hourly_scan.py --minutes "${{ inputs.minutes || '5' }}"
+          cat scans/latest.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Save results to the repo
+        if: steps.gate.outputs.run == 'yes' && github.event_name != 'pull_request'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scans/latest.md scans/history.csv
+          git commit -m "Paper scan $(date -u +'%Y-%m-%d %H:%M UTC')" || exit 0
+          git pull --rebase origin "${{ github.ref_name }}"
+          git push origin "HEAD:${{ github.ref_name }}"
