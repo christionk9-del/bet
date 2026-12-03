@@ -34,15 +34,44 @@ orders.** Read the [risks](#risks) before turning live mode on. No lock is guara
 
 Edges larger than 8 cents per pair are treated as a wrong match, logged as "suspect" and skipped.
 
-## Setup
+## Setup (about 5 minutes)
+
+You need Python 3.10 or newer, and for live trading a verified account and API key on each venue.
+On Windows, use WSL (Windows Subsystem for Linux); `start.sh` is a bash script.
 
 ```bash
 git clone https://github.com/christionk9-del/bet && cd bet
-pip install -r requirements.txt pytest
-python -m pytest -q tests          # all tests should pass
+python3 -m kalshi_bot setup
 ```
 
-Python 3.10 or newer.
+The setup wizard:
+
+1. checks Python and installs the packages it needs
+2. asks for your API keys (press Enter to skip them and run paper-only):
+   - **Kalshi:** kalshi.com > Account > API keys gives a key ID and a `.pem` file
+   - **Polymarket US:** polymarket.us/developer gives a key ID and a secret (typed hidden)
+3. checks each key with a **read-only balance request**: no orders
+4. sets the leagues and starter limits ($3 per arb, $20 open exposure, $5 daily loss limit)
+5. saves everything to `.env`, readable only by you and ignored by git. **Live stays OFF** unless
+   both keys pass and you type `LIVE`
+6. runs a 1-minute paper scan
+7. can schedule runs at 7:00 and 16:00 every day with cron
+
+Then:
+
+```bash
+./start.sh paper      # scan in the background, no orders
+./start.sh status     # running?, kill switch, last log lines
+./start.sh stop       # blocks all orders at once, then stops the bot
+python3 -m kalshi_bot paper-report     # what it found
+python3 -m kalshi_bot setup --check    # re-check your keys (read-only)
+./start.sh live       # real orders (only after setup turned live on)
+```
+
+If the bot trips its own kill switch (for example an unwind it could not confirm), `start.sh`
+refuses to start until you have checked both venues and run it with `--clear-kill`.
+
+Developers: `pip install -r requirements.txt pytest && python -m pytest -q tests`.
 
 ## Paper mode (default)
 
@@ -67,17 +96,17 @@ really available.
 
 Live trading sends real orders with real money. It needs all of these:
 
-1. API keys for both venues in environment variables (see [`.env.example`](.env.example)).
-   Keys are read from the environment only and are never printed or logged.
+1. API keys for both venues, saved by `python3 -m kalshi_bot setup` into `.env` (or set as
+   environment variables; see [`.env.example`](.env.example)). Keys are never printed or logged.
 2. The `--live` flag **and** `ARB_ENABLE_LIVE=yes`. Either one alone does nothing.
 
 ```bash
-cp .env.example .env      # fill in your own values; .env is git-ignored
-set -a; . ./.env; set +a
-ARB_ENABLE_LIVE=yes python -m kalshi_bot arb --live --max-contracts 3 --max-cost 3
+python3 -m kalshi_bot setup   # enter keys, type LIVE when asked
+./start.sh live
 ```
 
-Safety controls (all configurable, defaults in `.env.example`):
+Safety controls (all configurable; the table shows the code defaults, and setup suggests smaller
+starter limits):
 
 | Control | Default | What it does |
 |---|---|---|
