@@ -72,6 +72,9 @@ LEAGUES = {
     "greek-cup": ("soccer", True, ("KXGRECUPGAME",), ()),
     "cyprus-first-division": ("soccer", True, (), ("cyp1",)),
 }
+WOMENS_LEAGUES = {"wnba", "ncaawb", "cricket-t20-women"}
+_WOMENS = re.compile(r"\(w\)|\bwomen'?s?\b|\bladies\b|\bfemenil\b|\bfeminin", re.I)
+
 KALSHI_LEAGUE = {s.upper(): lg for lg, v in LEAGUES.items() for s in v[2]}
 PM_LEAGUE = {s.lower(): lg for lg, v in LEAGUES.items() for s in v[3]}
 
@@ -79,6 +82,14 @@ SPORT_WORDS = {"basketball": "basketball", "college-basketball": "basketball", "
                "hockey": "hockey", "baseball": "baseball", "football": "football",
                "college-football": "football", "tennis": "tennis", "cricket": "cricket",
                "boxing": "boxing", "mma": "mma", "esports": "esports", "rugby": "rugby"}
+
+
+def is_womens(game):
+    """True when the league is a women's league or any name or title on the game marks it as women's."""
+    if game.league in WOMENS_LEAGUES:
+        return True
+    texts = [game.title or "", game.id or ""] + [n for t in game.teams for n in t.names]
+    return any(_WOMENS.search(x) for x in texts) or bool(re.search(r"(^|-)w(cbb|nba|t20)", (game.id or "").lower()))
 
 
 def league_sport(league):
@@ -102,9 +113,9 @@ GENERIC = set("city town united real atletico athletic sporting state university
 
 
 def norm(name):
-    """Full team name, normalized: no accents, punctuation, "(W)" or club affixes ("FC")."""
+    """Full team name, normalized: no accents, punctuation or club affixes ("FC"). A "(W)" marker is
+    kept, so a women's team never normalizes to the men's team of the same school."""
     s = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
-    s = re.sub(r"\(w\)", " ", s)
     toks = re.sub(r"[^a-z0-9]+", " ", s).split()
     kept = [t for t in toks if t not in AFFIXES] or toks
     if kept and kept[-1] == "st":                      # "Arizona St." -> "arizona state"
@@ -510,7 +521,7 @@ class MatchResult:
         return "; ".join(f"{c.name}: {c.detail}" for c in bad) or "all checks passed"
 
 
-def match_game(kg, pg, start_tolerance_hours=3.0):
+def match_game(kg, pg, start_tolerance_hours=3.0, mens_only=True):
     """Run every check on a Kalshi game and a Polymarket game. Stops at the first hard failure."""
     checks = []
     res = MatchResult("rejected", checks, kalshi_id=kg.id, pm_id=pg.id)
@@ -532,6 +543,8 @@ def match_game(kg, pg, start_tolerance_hours=3.0):
     if kg.league != pg.league:
         return fail("league", f"kalshi {kg.league} vs polymarket {pg.league}")
     checks.append(Check("league", True, kg.league))
+    if mens_only and (is_womens(kg) or is_womens(pg)):
+        return fail("mens_only", f"women's game ({kg.title} / {pg.title}); only men's sports are scanned")
 
     # 4: start time
     if not kg.start or not pg.start:

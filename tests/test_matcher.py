@@ -279,3 +279,19 @@ def test_cfb_state_abbreviation_matches_full_name():
     assert M.team_match("ncaaf", ("University of Texas",), "Texas") == "alias"
     assert M.team_match("ncaaf", ("Mont. State",), "Montana St.") == "alias"
     assert M.team_match("ncaaf", ("Texas Tech",), "Texas") is None or M.team_match("ncaaf", ("Texas Tech",), "Texas") == "partial"
+
+
+# ---- men's sports only
+def test_womens_games_are_never_matched():
+    kev = kalshi_event("KXNCAAMBGAME", [("FAIR", "Fairfield"), ("LEH", "Lehigh")])
+    pev = pm_moneyline("cbb", ("Fairfield (W)", "fair"), ("Lehigh (W)", "lehi"))
+    r = run(kev, pev)
+    assert r.status == "rejected" and r.checks[-1].name in ("mens_only", "teams")
+    assert M.norm("Fairfield (W)") != M.norm("Fairfield")             # women's never normalizes to the men's team
+    wk = kalshi_event("KXNCAAWBGAME", [("FAIR", "Fairfield"), ("LEH", "Lehigh")])
+    wp = pm_moneyline("wcbb", ("Fairfield (W)", "fair"), ("Lehigh (W)", "lehi"))
+    r2 = run(wk, wp)
+    assert r2.status == "rejected" and r2.checks[-1].name == "mens_only"
+    wn = kalshi_event("KXWNBAGAME", [("NY", "New York"), ("LV", "Las Vegas")])
+    r3 = run(wn, pm_moneyline("wnba", ("New York Liberty", "ny"), ("Las Vegas Aces", "lv")))
+    assert r3.status == "rejected" and r3.checks[-1].name == "mens_only"

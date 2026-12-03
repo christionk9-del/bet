@@ -84,6 +84,7 @@ class ArbConfig:
     leagues: tuple = DEFAULT_LEAGUES  # league ids from matcher.LEAGUES to scan; empty = every mapped league
     crypto: bool = False            # 15-minute crypto Up/Down; off by default
     sports: bool = True             # game winners in the leagues listed in `leagues`
+    mens_only: bool = True          # never scan or match a women's league or a women's game
     events: bool = True             # politics/culture/finance candidates; REVIEW ONLY, never auto-traded
     event_min_overlap: float = 0.7  # word overlap (Jaccard) needed to propose an event match
     crypto_min_secs_left: int = 90
@@ -107,6 +108,8 @@ class ArbConfig:
         for k, v in over.items():
             if v is not None:
                 setattr(cfg, k, v)
+        if cfg.mens_only:
+            cfg.leagues = tuple(lg for lg in cfg.leagues if lg not in matcher.WOMENS_LEAGUES)
         return cfg
 
 
@@ -483,6 +486,8 @@ def game_pairs(pm, ksess, cfg, now=None, cache={}):
             continue
         if cfg.leagues and pg.league not in cfg.leagues:
             continue                       # not a league we scan (unknown leagues are never matched)
+        if cfg.mens_only and pg.league in matcher.WOMENS_LEAGUES:
+            continue
         if pg.league is None:
             audit.append(matcher.MatchResult("rejected", [matcher.Check(
                 "sport", False, f"unknown sport/league for polymarket '{(e.get('slug') or '').split('-')[0]}'; unknown never matches")],
@@ -493,7 +498,7 @@ def game_pairs(pm, ksess, cfg, now=None, cache={}):
         except Exception as ex:  # noqa: BLE001
             audit.append(matcher.MatchResult("rejected", [matcher.Check("kalshi", False, f"{type(ex).__name__} loading league")], pm_id=pg.id))
             continue
-        results = [matcher.match_game(kg, pg, cfg.start_tolerance_hours) for kg in kgs]
+        results = [matcher.match_game(kg, pg, cfg.start_tolerance_hours, cfg.mens_only) for kg in kgs]
         good = [r for r in results if r.status != "rejected"]
         if len(good) > 1:
             audit.append(matcher.MatchResult("rejected", [matcher.Check(

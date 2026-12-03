@@ -13,6 +13,8 @@ orders.** Read the [risks](#risks) before turning live mode on. No lock is guara
 1. Pulls open game-winner markets from both venues (public data, no keys needed) for four
    leagues by default: **NFL, college football, NBA and men's college basketball**. Change the
    list with `ARB_LEAGUES` (league ids from `LEAGUES` in `kalshi_bot/matcher.py`).
+   **Men's sports only:** women's leagues are dropped from the list even if you add them, and any
+   game whose league, title or team names mark it as women's (for example "(W)") is rejected.
 2. Matches games with a strict matcher (`kalshi_bot/matcher.py`). A pair is only **verified** when
    every check passes:
    - **Sport and league** are known on both venues from an explicit map, and are the same.

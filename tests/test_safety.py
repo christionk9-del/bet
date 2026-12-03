@@ -232,3 +232,9 @@ def test_default_scan_covers_only_nfl_cfb_nba_cbb(tmp_path, monkeypatch):
                  pm_moneyline("wcbb", ("Fairfield (W)", "fair"), ("Lehigh (W)", "lehi"), start=start)])
     pairs, audit = arb.game_pairs(pm, None, arb.ArbConfig(), cache={})
     assert [r.pm_id for r in audit] == ["nba-was-mia-2026-12-03"] and len(pairs) == 1
+
+
+def test_womens_leagues_are_dropped_from_the_scan_list(monkeypatch):
+    monkeypatch.setenv("ARB_LEAGUES", "nba,wnba,ncaawb,ncaamb")
+    assert arb.ArbConfig.from_env().leagues == ("nba", "ncaamb")
+    assert arb.ArbConfig().mens_only is True
