@@ -338,6 +338,10 @@ def main():
     ub.set_defaults(f=cmd_updown_backtest)
     pl.add_argument("--stake", type=float, default=5.0); pl.add_argument("--ev-only", action="store_true"); pl.set_defaults(f=cmd_pnl)
     a = p.parse_args()
+    if getattr(a, "live", False):          # every command: real orders need the flag AND the env var
+        from .arb import LIVE_ENV, live_enabled
+        if not live_enabled():
+            sys.exit(f"Live trading needs both --live and {LIVE_ENV}=yes in the environment. Nothing was sent.")
     a.f(a)
 
 

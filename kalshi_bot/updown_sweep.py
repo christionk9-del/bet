@@ -7,7 +7,7 @@ import numpy as np
 
 from kalshi_bot.updown_tp import Params, evaluate, load_dataset_markets
 M = load_dataset_markets(); M.sort(key=lambda m: m.open_ts); mid = M[len(M)//2].open_ts
-O = pickle.load(open("/home/user/Hill/data/updown/oos_markets.pkl", "rb")); O.sort(key=lambda m: m.open_ts)
+O = pickle.load(open("data/updown/oos_markets.pkl", "rb")); O.sort(key=lambda m: m.open_ts)
 PER = [[m for m in M if m.open_ts < mid], [m for m in M if m.open_ts >= mid]] + [list(x) for x in np.array_split(np.array(O, dtype=object), 3)]
 grid = []
 for side, (wl, wh), (pl, ph), tp, ex, em in itertools.product(
@@ -23,5 +23,5 @@ if __name__ == "__main__":
     t = time.time()
     with Pool(4) as pool:
         out = pool.map(run, grid, chunksize=4)
-    pickle.dump(out, open("/home/user/Hill/data/updown/sweep5.pkl", "wb"))
+    pickle.dump(out, open("data/updown/sweep5.pkl", "wb"))
     print(len(out), "combos x 5 periods in", round(time.time() - t), "s")

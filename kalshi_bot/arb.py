@@ -268,7 +268,7 @@ class PolyClient:
 
     def __init__(self, key_id=None, secret=None, min_interval=0.08):
         self.s = requests.Session()
-        self.s.headers["User-Agent"] = "hill-arb/0.1"
+        self.s.headers["User-Agent"] = "kalshi-pm-arb/0.2"
         self.key_id = key_id or os.environ.get("POLYMARKET_KEY_ID", "")
         secret = secret or os.environ.get("POLYMARKET_SECRET_KEY", "")
         self._key = None
