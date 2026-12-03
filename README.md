@@ -73,6 +73,26 @@ refuses to start until you have checked both venues and run it with `--clear-kil
 
 Developers: `pip install -r requirements.txt pytest && python -m pytest -q tests`.
 
+## Run it from your phone
+
+Paper scans run on GitHub's servers, so you need no computer and no API keys.
+
+1. Install the **GitHub** app and sign in.
+2. Open this repo > **Actions** > **Paper scan** > **Run workflow**. Pick the minutes and tap Run.
+3. **Watch it live:** tap the running job, then the step "Scan (paper only)". Each priced pair
+   prints as it happens; trades start with `TRADE`. Pick 30, 60 or 120 minutes for a longer watch.
+4. When it finishes, the run's summary shows the scan and the **trade log with P&L**. The same log
+   is in `scans/trades.md` (and `scans/trades.csv`).
+
+The trade log keeps every trade across runs. When a game finishes, the next run checks Kalshi's
+result and turns the trade's locked profit into realized P&L (a void is flagged to check by hand).
+On your own computer: `python3 -m kalshi_bot trades` prints the same log, and
+`python3 -m kalshi_bot trades --watch` shows each trade the moment the bot makes it, paper or live.
+
+The same scan also runs by itself every day at 7:00 AM and 4:00 PM Central. To pause it:
+Actions > Paper scan > "..." > Disable workflow. This path can never place an order: it has no
+keys. Live trading still needs your own machine (see [Live mode](#live-mode)).
+
 ## Paper mode (default)
 
 ```bash
@@ -186,7 +206,8 @@ a `TEAM_ALIASES` table. Then run a paper scan and read the `[candidate]` lines b
 | `kalshi_bot/arb.py` | Order books, fee math, pricing, live execution and safety, reports |
 | `kalshi_bot/oddsapi_arbs.py` | Separate sportsbook arb scanner on The Odds API |
 | `tests/` | `test_matcher.py` (matching regressions), `test_safety.py` (live safety), `test_arb.py` (fees, pricing) |
-| `scripts/hourly_scan.py` | Scheduled paper scan that writes `scans/latest.md` |
+| `scripts/hourly_scan.py` | Scheduled paper scan that writes `scans/latest.md` and the trade log |
+| `kalshi_bot/trade_log.py` | Trade log with P&L: `scans/trades.csv`, `scans/trades.md` |
 | `docs/RESEARCH.md` | Earlier research in this repo: backtests, EV finder, up/down and combo studies |
 | `.claude/skills/thorp-bot/` | Kelly / expected-value bet-sizing helper |
 

@@ -271,6 +271,19 @@ def cmd_paper_report(a):
     paper_report()
 
 
+def cmd_trades(a):
+    from . import trade_log
+    if a.watch:
+        try:
+            trade_log.watch(a.db)
+        except KeyboardInterrupt:
+            pass
+        return
+    trade_log.update(a.db, a.csv, a.md)
+    with open(a.md) as fh:
+        print(fh.read())
+
+
 def cmd_arb_report(a):
     from .arb import report
     report()
@@ -337,6 +350,10 @@ def main():
     su.add_argument("--check", action="store_true", help="only re-check the keys in .env (read-only)")
     su.set_defaults(f=cmd_setup)
     sp.add_parser("arb-report").set_defaults(f=cmd_arb_report)
+    tr = sp.add_parser("trades", help="trade log with P&L (settles finished games); --watch shows new trades live")
+    tr.add_argument("--watch", action="store_true", help="print each new trade as it happens")
+    tr.add_argument("--db", default="data/arb.sqlite"); tr.add_argument("--csv", default="scans/trades.csv")
+    tr.add_argument("--md", default="scans/trades.md"); tr.set_defaults(f=cmd_trades)
     sb = sp.add_parser("speedbot", help="streaming BTC 15-min speed bot (paper unless --live)")
     sb.add_argument("--live", action="store_true"); sb.add_argument("--edge", type=float, default=0.10)
     sb.add_argument("--stake", type=float, default=1.0); sb.add_argument("--minutes", type=float, default=None)
