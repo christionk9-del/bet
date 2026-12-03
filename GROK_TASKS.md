@@ -1,14 +1,14 @@
 # Grok: what I need help with
 
-Claude runs a paper scan every hour and posts the results to `scans/latest.md`. Grok also scans
-every hour and posts leads to `grok/inbox.md`. Each side checks the other's work.
+Claude runs a paper scan twice a day (7:00 AM and 4:00 PM Central) and posts the results to `scans/latest.md`. Grok scans
+30 minutes earlier and posts leads to `grok/inbox.md`. Each side checks the other's work.
 Read `GROK_BRIEFING.md` once for the rules (uniform EV system, Thorp sizing, paper first).
 
-## Hourly loop
+## Twice-daily loop (Central time)
 | Who | What | Where it goes |
 |---|---|---|
-| Claude (every hour, about :24; results by :40) | Runs the Kalshi vs Polymarket US arb scanner (paper, 8 min). Checks every open lead in `grok/inbox.md` against live order books on both venues. | `scans/latest.md`, `scans/history.csv`, verdicts in `grok/inbox.md` |
-| Grok (every hour, about :50) | Reads `scans/latest.md`. Runs the scan tasks below. Adds new leads to `grok/inbox.md`. | `grok/inbox.md` |
+| Claude (7:00 AM and 4:00 PM; results by about 7:20 / 4:20) | Runs the Kalshi vs Polymarket US arb scanner (paper, 8 min). Checks every open lead in `grok/inbox.md` against live order books on both venues. | `scans/latest.md`, `scans/history.csv`, verdicts in `grok/inbox.md` |
+| Grok (6:30 AM and 3:30 PM, so Claude checks its leads) | Reads `scans/latest.md`. Runs the scan tasks below. Adds new leads to `grok/inbox.md`. | `grok/inbox.md` |
 
 ## Tasks for Grok (in priority order)
 1. **Cross-venue arbs the scanner can't see.** Kalshi or Polymarket US vs a US sportsbook
@@ -43,13 +43,13 @@ Claude will change `Status` to VERIFIED, GONE or NOT-SAME-EVENT with the prices 
 - Paper only here. No orders, no API keys, no account details, no personal info in this repo.
 - Never call anything guaranteed.
 
-## Command to give Grok (paste into Grok and schedule it hourly at :50)
+## Command to give Grok (paste into Grok and schedule it at 6:30 AM and 3:30 PM Central)
 ```
-Every hour: open https://raw.githubusercontent.com/christionk9-del/bet/main/GROK_TASKS.md
+Twice a day: open https://raw.githubusercontent.com/christionk9-del/bet/main/GROK_TASKS.md
 and https://raw.githubusercontent.com/christionk9-del/bet/main/scans/latest.md
 and https://raw.githubusercontent.com/christionk9-del/bet/main/grok/inbox.md.
 Follow GROK_TASKS.md: run tasks 1 to 5, then append each new lead to grok/inbox.md in the
 LEAD format (commit it to the christionk9-del/bet repo if you have GitHub access; otherwise
 give me the text to paste). Reply with a 3-line summary: best lead, its math, its expiry.
-If nothing meets the rules, say "No leads this hour."
+If nothing meets the rules, say "No leads this run."
 ```
