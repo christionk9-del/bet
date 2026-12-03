@@ -155,6 +155,40 @@ Toronto Raptors|Toronto
 Utah Jazz|Utah
 Washington Wizards|Washington
 """),
+    "nfl": _table("""
+Arizona Cardinals|Arizona
+Atlanta Falcons|Atlanta
+Baltimore Ravens|Baltimore
+Buffalo Bills|Buffalo
+Carolina Panthers|Carolina
+Chicago Bears|Chicago
+Cincinnati Bengals|Cincinnati
+Cleveland Browns|Cleveland
+Dallas Cowboys|Dallas
+Denver Broncos|Denver
+Detroit Lions|Detroit
+Green Bay Packers|Green Bay
+Houston Texans|Houston
+Indianapolis Colts|Indianapolis
+Jacksonville Jaguars|Jacksonville
+Kansas City Chiefs|Kansas City
+Las Vegas Raiders|Las Vegas
+Los Angeles Chargers|Los Angeles C|LA Chargers
+Los Angeles Rams|Los Angeles R|LA Rams
+Miami Dolphins|Miami
+Minnesota Vikings|Minnesota
+New England Patriots|New England
+New Orleans Saints|New Orleans
+New York Giants|New York G|NY Giants
+New York Jets|New York J|NY Jets
+Philadelphia Eagles|Philadelphia
+Pittsburgh Steelers|Pittsburgh
+San Francisco 49ers|San Francisco
+Seattle Seahawks|Seattle
+Tampa Bay Buccaneers|Tampa Bay
+Tennessee Titans|Tennessee
+Washington Commanders|Washington
+"""),
     "nhl": _table("""
 Anaheim Ducks|Anaheim
 Boston Bruins|Boston
@@ -208,6 +242,9 @@ Athletic Club|Athletic Bilbao
 Sporting CP|Sporting Lisbon
 University at Albany|Albany
 UConn|Connecticut
+Texas|University of Texas
+Montana State|Mont. State
+Tennessee State|Tenn. State
 """)
 
 
@@ -307,7 +344,7 @@ def compare_terms(a, b, draw_possible):
         if "not_stated" in (a.retirement, b.retirement):
             return None, f"retirement rule on one venue only (kalshi {a.retirement}, polymarket {b.retirement})"
         return False, f"retirement rule differs: kalshi {a.retirement}, polymarket {b.retirement}"
-    if draw_possible and not (a.draw == b.draw == "separate_market"):
+    if draw_possible and not (a.draw == b.draw and a.draw in ("separate_market", "half")):
         if "not_stated" in (a.draw, b.draw):
             return None, f"draw handling not readable (kalshi {a.draw}, polymarket {b.draw})"
         return False, f"draw handling differs: kalshi {a.draw}, polymarket {b.draw}"
@@ -315,8 +352,9 @@ def compare_terms(a, b, draw_possible):
         return None, "reschedule window not readable on both venues"
     if a.void != "fair_price" or b.void != "fair_price":
         return None, "void/cancellation rule not readable on both venues"
-    return True, (f"{a.scope}, reschedule window {a.resched_hours}h, void -> each venue's fair price"
-                  + (", draws settle in a separate market" if draw_possible else ""))
+    draw_note = {"separate_market": ", draws settle in a separate market",
+                 "half": ", a tie settles at $0.50 per side on both venues"}.get(a.draw, "") if draw_possible else ""
+    return True, f"{a.scope}, reschedule window {a.resched_hours}h, void -> each venue's fair price{draw_note}"
 
 
 # ------------------------------------------------------------------ normalized games
@@ -530,14 +568,16 @@ def match_game(kg, pg, start_tolerance_hours=3.0):
     # 7: complementary outcomes
     pairs = []
     if pg.shape == "two_way" and kg.shape == "two_way":
-        if draw_possible:
+        half = kg.terms.draw == pg.terms.draw == "half"
+        if draw_possible and not half:
             return fail("complementary", "a draw is possible, so 'team A wins' and 'team B wins' do not cover every outcome")
         ka, kb = kg.teams[order[0]].market, kg.teams[order[1]].market
         pairs.append(Matched(pg.title or pg.id, [
             Leg("pm", pg.moneyline, "yes", "A"), Leg("pm", pg.moneyline, "no", "B"),
             Leg("kalshi", ka, "yes", "A"), Leg("kalshi", ka, "no", "B"),
             Leg("kalshi", kb, "yes", "B"), Leg("kalshi", kb, "no", "A")]))
-        checks.append(Check("complementary", True, "no draw possible: A wins / B wins cover every outcome"))
+        checks.append(Check("complementary", True, "a tie pays $0.50 + $0.50 on the two legs, so every outcome pays $1.00"
+                            if draw_possible else "no draw possible: A wins / B wins cover every outcome"))
     elif pg.shape == "three_way" and kg.shape == "three_way":
         both = lambda label, pslug, ktick: Matched(label, [
             Leg("pm", pslug, "yes", "A"), Leg("pm", pslug, "no", "B"),

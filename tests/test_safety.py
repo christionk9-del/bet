@@ -190,7 +190,7 @@ def test_game_pairs_audit_and_paper_report(tmp_path, monkeypatch):
     pm = FakePM([pm_moneyline("nba", ("Washington Wizards", "was"), ("Miami Heat", "mia"), start=start),
                  pm_moneyline("nbl", ("Brisbane Bullets", "bri"), ("Perth Wildcats", "per"), start=start),
                  pm_moneyline("utr", ("Hahn, Jonas", "hah"), ("Staley, Jera", "sta"), start=start, sport="tennis")])
-    cfg = arb.ArbConfig(kill_file=str(tmp_path / "KILL"))
+    cfg = arb.ArbConfig(kill_file=str(tmp_path / "KILL"), leagues=())        # every mapped league
     pairs, audit = arb.game_pairs(pm, None, cfg, cache={})
     assert [p.status for p in pairs] == ["verified"] and "WAS" in pairs[0].instruments[2].market
     by_pm = {r.pm_id: r for r in audit}
@@ -212,3 +212,23 @@ def test_game_pairs_audit_and_paper_report(tmp_path, monkeypatch):
     assert rep["rejected_by_check"] == {"teams": 1, "sport": 1}
     assert rep["verified_locks"] == 1 and rep["locks_held"] == 1 and rep["est_pnl"] > 0
     assert any("verified locks seen: 1" in line for line in out)
+
+
+def test_default_scan_covers_only_nfl_cfb_nba_cbb(tmp_path, monkeypatch):
+    from tests.test_matcher import kalshi_event, pm_moneyline
+    assert arb.ArbConfig().leagues == ("nfl", "ncaaf", "nba", "ncaamb")
+    monkeypatch.setenv("ARB_LEAGUES", "nba, nfl")
+    assert arb.ArbConfig.from_env().leagues == ("nba", "nfl")
+    start = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=6)
+    kalshi = {"KXNBAGAME": [kalshi_event("KXNBAGAME", [("WAS", "Washington"), ("MIA", "Miami")], start=start)],
+              "KXEUROLEAGUEGAME": [kalshi_event("KXEUROLEAGUEGAME", [("RMA", "Real Madrid"), ("FCB", "FC Barcelona")], start=start)]}
+    def fake_get(session, path, params=None, min_interval=0):
+        if path == "/events":
+            return {"events": kalshi.get(params["series_ticker"], [])}
+        return {"series": {"tags": ["Basketball"]}}
+    monkeypatch.setattr(arb, "kalshi_get", fake_get)
+    pm = FakePM([pm_moneyline("nba", ("Washington Wizards", "was"), ("Miami Heat", "mia"), start=start),
+                 pm_moneyline("eurolg", ("Real Madrid", "rma"), ("FC Barcelona", "fcb"), start=start),
+                 pm_moneyline("wcbb", ("Fairfield (W)", "fair"), ("Lehigh (W)", "lehi"), start=start)])
+    pairs, audit = arb.game_pairs(pm, None, arb.ArbConfig(), cache={})
+    assert [r.pm_id for r in audit] == ["nba-was-mia-2026-12-03"] and len(pairs) == 1

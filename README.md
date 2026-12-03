@@ -10,7 +10,9 @@ orders.** Read the [risks](#risks) before turning live mode on. No lock is guara
 
 ## What it does
 
-1. Pulls open game-winner markets from both venues (public data, no keys needed).
+1. Pulls open game-winner markets from both venues (public data, no keys needed) for four
+   leagues by default: **NFL, college football, NBA and men's college basketball**. Change the
+   list with `ARB_LEAGUES` (league ids from `LEAGUES` in `kalshi_bot/matcher.py`).
 2. Matches games with a strict matcher (`kalshi_bot/matcher.py`). A pair is only **verified** when
    every check passes:
    - **Sport and league** are known on both venues from an explicit map, and are the same.
@@ -100,6 +102,7 @@ Start with the smallest sizes. Raise limits only after many live fills match the
 | `ARB_ENABLE_LIVE` | live | Must be `yes`, together with `--live` |
 | `ARB_KILL`, `ARB_KILL_FILE` | optional | Kill switch |
 | `ARB_MAX_COST`, `ARB_MAX_CONTRACTS`, `ARB_MAX_OPEN_EXPOSURE`, `ARB_DAILY_COST_CAP`, `ARB_DAILY_LOSS_LIMIT`, `ARB_LEG_TIMEOUT_S` | optional | Limits |
+| `ARB_LEAGUES` | optional | Leagues to scan, comma-separated. Default `nfl,ncaaf,nba,ncaamb` |
 | `ARB_MIN_EDGE`, `ARB_SLIPPAGE`, `ARB_START_TOLERANCE_HOURS` | optional | Pricing and matching thresholds |
 | `ARB_KALSHI_TAKER`, `ARB_PM_TAKER`, `ARB_PM_REBATE_FRAC` | optional | Fee schedule |
 | `ODDS_API_KEY` | optional | Sportsbook arb scanner (`oddsapi-arbs`) |
@@ -123,6 +126,9 @@ update the `ARB_*` values before trusting any number this prints.
   venues can settle the same game differently (overtime, draws, retirements, postponements,
   voids). When a game is voided, each venue pays its own "fair price", and the two may not add up
   to $1.00. Read both markets' rules yourself before trading a league for the first time.
+- **NFL ties.** An NFL pair is only treated as complementary because both venues currently settle
+  a tie at $0.50 per side. The matcher checks that wording on every scan, and rejects the pair if
+  either venue's rule changes.
 - **Wrong matches.** The matcher is strict, and regression tests cover the mismatches found so
   far, but a new league, a renamed team or a changed API field can produce a pair it has not seen.
 - **Account limits.** Venues can limit, suspend or close accounts, cap order sizes, or delay

@@ -53,6 +53,7 @@ PM_REBATE = 0.70
 PM_REBATE_UNTIL = datetime(2027, 1, 1, tzinfo=timezone.utc)   # "through December 31, 2026"
 
 CRYPTO_SERIES = {"btc": "KXBTC15M", "eth": "KXETH15M", "sol": "KXSOL15M", "xrp": "KXXRP15M", "doge": "KXDOGE15M"}
+DEFAULT_LEAGUES = ("nfl", "ncaaf", "nba", "ncaamb")    # NFL, college football, NBA, men's college basketball
 LIVE_ENV = "ARB_ENABLE_LIVE"      # live trading needs --live AND this env var set to yes
 KILL_ENV = "ARB_KILL"
 
@@ -80,9 +81,9 @@ class ArbConfig:
     pm_rebate_until: datetime = PM_REBATE_UNTIL
     pm_rebate: bool = True          # count Polymarket's taker rebate until pm_rebate_until
     include_live_games: bool = False
-    leagues: tuple = ()             # league ids from matcher.LEAGUES to scan; empty = all mapped
+    leagues: tuple = DEFAULT_LEAGUES  # league ids from matcher.LEAGUES to scan; empty = every mapped league
     crypto: bool = False            # 15-minute crypto Up/Down; off by default
-    sports: bool = True             # game winners in mapped leagues
+    sports: bool = True             # game winners in the leagues listed in `leagues`
     events: bool = True             # politics/culture/finance candidates; REVIEW ONLY, never auto-traded
     event_min_overlap: float = 0.7  # word overlap (Jaccard) needed to propose an event match
     crypto_min_secs_left: int = 90
@@ -99,6 +100,8 @@ class ArbConfig:
             raw = os.environ.get("ARB_" + name.upper())
             if raw is not None and isinstance(default, (int, float)) and not isinstance(default, bool):
                 setattr(cfg, name, type(default)(float(raw)))
+        if os.environ.get("ARB_LEAGUES") is not None:
+            cfg.leagues = tuple(x.strip().lower() for x in os.environ["ARB_LEAGUES"].split(",") if x.strip())
         if os.environ.get("ARB_KILL_FILE"):
             cfg.kill_file = os.environ["ARB_KILL_FILE"]
         for k, v in over.items():
@@ -478,12 +481,12 @@ def game_pairs(pm, ksess, cfg, now=None, cache={}):
             continue
         if pg.start <= now and not cfg.include_live_games:
             continue
+        if cfg.leagues and pg.league not in cfg.leagues:
+            continue                       # not a league we scan (unknown leagues are never matched)
         if pg.league is None:
             audit.append(matcher.MatchResult("rejected", [matcher.Check(
                 "sport", False, f"unknown sport/league for polymarket '{(e.get('slug') or '').split('-')[0]}'; unknown never matches")],
                 pm_id=pg.id))
-            continue
-        if cfg.leagues and pg.league not in cfg.leagues:
             continue
         try:
             kgs = _kalshi_games(ksess, pg.league, cache)

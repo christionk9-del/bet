@@ -226,3 +226,56 @@ def test_terms_parser_reads_both_venues():
     assert M.parse_terms(nhl, "hockey") == M.Terms("full_game", "not_stated", 48, "fair_price", "not_stated")
     t = M.parse_terms("If a player retires, the market will settle to the official winner. Rescheduled not within two weeks.", "tennis")
     assert t.retirement == "official_winner" and t.resched_hours == 336
+
+
+# ---- NFL and college football
+K_NFL = ("If {t} wins the {a} vs {b} Pro Football game originally scheduled for Dec 3, 2026, then the market resolves to Yes.",
+         "The following market refers to the team who wins the game. If the game ends in a tie, the market will resolve to $0.50 "
+         "for each team. If the game is postponed but begins within 48 hours from its originally scheduled start time, the "
+         "market will remain open and resolve based on the official final result. If the game is not started within 48 hours, "
+         "the market will resolve to a fair price.")
+PM_NFL = ("This market will settle to the winner of the game. Overtime is included if played. If the game ends in a tie, "
+          "the market will settle to $0.50. If the game is delayed, postponed, suspended or otherwise rescheduled to a date and "
+          "time not within 48 hours of the originally scheduled date and time, the market will settle to the last fair market price.")
+K_CFB = ("If {t} wins the {a} vs {b} college football game originally scheduled for Dec 4, 2026, then the market resolves to Yes.",
+         "If the game is postponed but begins within 48 hours of its originally scheduled start time, the market will remain open "
+         "and resolve based on the official final result. If the game is cancelled or not started within 48 hours of its "
+         "originally scheduled start, the market will resolve to a fair price.")
+PM_CFB = ("This market will settle to the winner of the college football game. Overtime is included if played. If the game is "
+          "delayed, postponed, suspended or otherwise rescheduled to a date and time not within 48 hours of the originally "
+          "scheduled date and time, the market will settle to the last fair market price.")
+
+
+def nfl(pm_rules=PM_NFL, k_rules=K_NFL):
+    kev = kalshi_event("KXNFLGAME", [("LAR", "Los Angeles R"), ("KC", "Kansas City")], sport_key="football_team",
+                       rules=k_rules, code="26DEC03KCLAR")
+    pev = pm_moneyline("nfl", ("Kansas City Chiefs", "kc"), ("Los Angeles Rams", "lar"), sport="football", rules=pm_rules)
+    return run(kev, pev, ["Football"])
+
+
+def test_nfl_pair_is_complementary_when_both_venues_pay_half_on_a_tie():
+    r = nfl()
+    assert r.status == "verified", r.reason
+    assert "$0.50" in r.checks[-1].detail
+    legs = {(l.venue, l.market, l.side): l.pays_on for l in r.pairs[0].legs}
+    assert legs[("kalshi", "KXNFLGAME-26DEC03KCLAR-KC", "yes")] == "A"            # Chiefs are the Polymarket YES side
+    assert legs[("kalshi", "KXNFLGAME-26DEC03KCLAR-LAR", "yes")] == "B"
+    assert M.team_match("nfl", ("Los Angeles Rams",), "Los Angeles C") is None
+    assert M.team_match("nfl", ("New York Jets",), "New York G") is None
+
+
+def test_nfl_pair_rejected_when_tie_rules_differ():
+    no_half = PM_NFL.replace("If the game ends in a tie, the market will settle to $0.50. ", "")
+    assert nfl(pm_rules=no_half).status == "rejected"                            # tie not stated on Polymarket
+    resolves_no = K_NFL[1].replace("the market will resolve to $0.50 for each team", 'the market called "Tie" resolves to Yes')
+    assert nfl(k_rules=(K_NFL[0], resolves_no)).status == "rejected"
+
+
+def test_cfb_state_abbreviation_matches_full_name():
+    kev = kalshi_event("KXNCAAFGAME", [("LIB", "Liberty"), ("JVST", "Jacksonville St.")], sport_key="football_team", rules=K_CFB)
+    pev = pm_moneyline("cfb", ("Jacksonville State", "jaxst"), ("Liberty", "librty"), sport="football", rules=PM_CFB)
+    r = run(kev, pev, ["Football"])
+    assert r.status == "verified", r.reason
+    assert M.team_match("ncaaf", ("University of Texas",), "Texas") == "alias"
+    assert M.team_match("ncaaf", ("Mont. State",), "Montana St.") == "alias"
+    assert M.team_match("ncaaf", ("Texas Tech",), "Texas") is None or M.team_match("ncaaf", ("Texas Tech",), "Texas") == "partial"
