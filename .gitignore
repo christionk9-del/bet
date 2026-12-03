@@ -4,3 +4,7 @@ __pycache__/
 *.pem
 *.key
 data/
+*.sqlite
+.env.*
+!.env.example
+bets_log.csv

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Hourly paper scan: run the Kalshi/Polymarket arb scanner (paper only, never --live),
-then write scans/latest.md and append scans/history.csv for Grok and the owner to read.
+"""Scheduled paper scan: run the Kalshi/Polymarket arb scanner in paper mode (it cannot place
+orders), then write scans/latest.md and append scans/history.csv.
 
   python3 scripts/hourly_scan.py [--minutes 8]
 """
-import argparse, csv, os, sqlite3, subprocess, sys, time
+import argparse, csv, json, os, sqlite3, subprocess, sys, time
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -16,46 +16,68 @@ def main():
     a = ap.parse_args()
     os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
     start = time.time()
+    env = {k: v for k, v in os.environ.items() if k != "ARB_ENABLE_LIVE"}       # paper only, always
     proc = subprocess.run([sys.executable, "-m", "kalshi_bot", "arb", "--minutes", str(a.minutes)],
-                          cwd=ROOT, capture_output=True, text=True, timeout=a.minutes * 60 + 600)
+                          cwd=ROOT, capture_output=True, text=True, timeout=a.minutes * 60 + 900, env=env)
     log = (proc.stdout + proc.stderr).splitlines()
-    rows = []
+    rows, cands = [], []
     if os.path.exists(DB):
         con = sqlite3.connect(DB)
-        rows = con.execute("SELECT ts, kind, pair, a_venue, a_market, a_side, a_limit, b_venue, b_market, b_side, "
-                           "b_limit, n, total_cost, profit, edge, persisted_1s, status FROM opps "
-                           "WHERE ts >= ? AND mode = 'paper' ORDER BY edge DESC", (start,)).fetchall()
+        rows = con.execute("SELECT kind, pair, a_venue, a_market, a_side, a_limit, b_venue, b_market, b_side, b_limit, n, "
+                           "total_cost, profit, edge, persisted_1s, status, detail FROM opps WHERE ts >= ? AND mode = 'paper' "
+                           "ORDER BY edge DESC", (start,)).fetchall()
+        cands = con.execute("SELECT status, checks FROM candidates WHERE ts >= ?", (start,)).fetchall()
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    real = [r for r in rows if r[16] != "suspect"]
-    notes = [l for l in log if any(k in l.lower() for k in ("event", "suspect", "error", "429"))][-25:]
+    locks = [r for r in rows if r[15] == "paper"]
+    review = [r for r in rows if r[15] == "needs_review"]
+    suspect = [r for r in rows if r[15] == "suspect"]
+    by = {}
+    why = {}
+    for status, checks in cands:
+        by[status] = by.get(status, 0) + 1
+        if status == "rejected":
+            first = next((c[0] for c in json.loads(checks) if c[1] is False), "other")
+            why[first] = why.get(first, 0) + 1
 
-    out = [f"# Hourly scan: {now}", "",
-           f"Paper only. Scanned Kalshi vs Polymarket US for {a.minutes:g} minutes (sports and events).", "",
-           f"- Opportunities: **{len(real)}** real, {len(rows) - len(real)} flagged suspect (likely mismatched markets)",
+    out = [f"# Paper scan: {now}", "",
+           f"Paper only. Scanned Kalshi vs Polymarket US for {a.minutes:g} minutes.", "",
+           f"- Games checked: {len(cands)} (verified matches {by.get('verified', 0)}, needs review {by.get('review', 0)}, "
+           f"rejected {by.get('rejected', 0)})",
+           "- Rejected because: " + (", ".join(f"{k} {v}" for k, v in sorted(why.items(), key=lambda x: -x[1])) or "none"),
+           f"- **Verified locks: {len(locks)}** (held 1s: {sum(r[14] for r in locks)}), "
+           f"estimated profit after fees and slippage ${sum(r[12] for r in locks if r[14]):.2f}",
+           f"- Not counted: {len(review)} needs-review, {len(suspect)} suspect (edge too large to be real)",
            f"- Scanner exit code: {proc.returncode}", ""]
-    if rows:
-        out += ["| kind | pair | buy A | buy B | contracts | cost | profit | edge c/pair | held 1s | status |",
-                "|---|---|---|---|---|---|---|---|---|---|"]
-        for r in rows[:30]:
-            out.append(f"| {r[1]} | {r[2]} | {r[3]} {r[4]} {r[5]} @ {r[6]:.3f} | {r[7]} {r[8]} {r[9]} @ {r[10]:.3f} | "
-                       f"{r[11]} | ${r[12]:.2f} | ${r[13]:.2f} | {100 * r[14]:.1f} | {'yes' if r[15] else 'no'} | {r[16]} |")
-    else:
-        out.append("No arbs found this hour. Game-winner pairs usually cost 99 to 100.5 cents before fees.")
+    def table(title, rs):
+        if not rs:
+            return []
+        t = ["", f"## {title}", "", "| pair | buy A | buy B | contracts | cost | profit | edge c/pair | note |", "|---|---|---|---|---|---|---|---|"]
+        for r in rs[:25]:
+            t.append(f"| {r[1]} | {r[2]} {r[3]} {r[4]} @ {r[5]:.3f} | {r[6]} {r[7]} {r[8]} @ {r[9]:.3f} | {r[10]} | "
+                     f"${r[11]:.2f} | ${r[12]:.2f} | {100 * r[13]:.1f} | {(r[16] or '')[:90]} |")
+        return t
+    out += table("Verified locks", locks) + table("Needs review (not traded)", review) + table("Suspect (mismatch likely)", suspect)
+    if not rows:
+        out.append("No pair priced under $1.00 after fees and slippage. Matched game winners usually cost 99 to 100.5 cents.")
+    notes = [l for l in log if any(k in l for k in ("[REVIEW]", "[events]", "Error", "[KILL]"))][-15:]
     if notes:
-        out += ["", "## Scanner notes (event matches to review, errors)", "```", *notes, "```"]
-    out += ["", "Grok: verify anything above on both venues before calling it real. Post leads in `grok/inbox.md`."]
+        out += ["", "## Scanner notes", "```", *notes, "```"]
+    out += ["", "A verified lock is not a guaranteed profit: fills, fees and settlement rules can still differ."]
+    os.makedirs(os.path.join(ROOT, "scans"), exist_ok=True)
     with open(os.path.join(ROOT, "scans", "latest.md"), "w") as fh:
         fh.write("\n".join(out) + "\n")
 
     hist = os.path.join(ROOT, "scans", "history.csv")
-    new = not os.path.exists(hist)
-    with open(hist, "a", newline="") as fh:
+    cols = ["time_utc", "minutes", "games_checked", "verified_matches", "rejected", "verified_locks", "needs_review",
+            "suspect", "best_edge_c", "est_profit", "exit_code"]
+    new = not os.path.exists(hist) or open(hist).readline().strip() != ",".join(cols)
+    with open(hist, "w" if new else "a", newline="") as fh:
         w = csv.writer(fh)
         if new:
-            w.writerow(["time_utc", "minutes", "real_opps", "suspect_opps", "best_edge_c", "total_profit", "exit_code"])
-        w.writerow([now, a.minutes, len(real), len(rows) - len(real),
-                    round(100 * max((r[14] for r in real), default=0), 2),
-                    round(sum(r[13] for r in real), 2), proc.returncode])
+            w.writerow(cols)
+        w.writerow([now, a.minutes, len(cands), by.get("verified", 0), by.get("rejected", 0), len(locks), len(review),
+                    len(suspect), round(100 * max((r[13] for r in locks), default=0), 2),
+                    round(sum(r[12] for r in locks if r[14]), 2), proc.returncode])
     print("\n".join(out))
 
 

@@ -1,17 +1,18 @@
-# Hourly scan: 2026-12-01 03:23 UTC
+# Paper scan: 2026-12-03 13:39 UTC
 
-Paper only. Scanned Kalshi vs Polymarket US for 1 minutes (sports and events).
+Paper only. Scanned Kalshi vs Polymarket US for 1.5 minutes.
 
-- Opportunities: **0** real, 0 flagged suspect (likely mismatched markets)
+- Games checked: 989 (verified matches 152, needs review 14, rejected 823)
+- Rejected because: sport 774, counterpart 36, teams 12, start_time 1
+- **Verified locks: 0** (held 1s: 0), estimated profit after fees and slippage $0.00
+- Not counted: 0 needs-review, 0 suspect (edge too large to be real)
 - Scanner exit code: 0
 
-No arbs found this hour. Game-winner pairs usually cost 99 to 100.5 cents before fees.
+No pair priced under $1.00 after fees and slippage. Matched game winners usually cost 99 to 100.5 cents.
 
-## Scanner notes (event matches to review, errors)
+## Scanner notes
 ```
-[start] mode=paper sports=True events(review)=True crypto=False min_edge=0.01
-[events] 2273 Polymarket event markets, 4393 Kalshi markets, 0 text matches
-[suspect] AEK Larnaca vs. AEL Limassol [Yes]: 14c/pair is not plausible; likely a mismatched pair (pm atc-cyp1-ala-lim-2026-12-01-ala / kalshi KXGRECUPGAME-26DEC02AEKAST-AEK); skipped
+[events] 2260 Polymarket event markets, 4399 Kalshi markets, 0 text matches
 ```
 
-Grok: verify anything above on both venues before calling it real. Post leads in `grok/inbox.md`.
+A verified lock is not a guaranteed profit: fills, fees and settlement rules can still differ.

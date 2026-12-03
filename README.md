@@ -1,246 +1,167 @@
-# Hill — Kalshi tail-bet bot
+# Kalshi / Polymarket US arbitrage scanner
 
-A small, budget-capped bot that buys cheap ("tail") Kalshi contracts **only where
-historical data shows they win more often than their price plus fees**.
+Looks for the same game listed on both [Kalshi](https://kalshi.com) and
+[Polymarket US](https://polymarket.us) at prices that add up to less than $1.00 after fees.
+If "team A wins" costs 46 cents on one venue and "team A does not win" costs 50 cents on the
+other, the pair pays $1.00 whatever happens, so the 4 cents (minus fees) is locked in.
 
-## Read this first: the 10x-a-week math
+**It runs in paper mode by default: it reads prices and logs what it would do, and sends no
+orders.** Read the [risks](#risks) before turning live mode on. No lock is guaranteed.
 
-The original goal was $5/day ($35/week) turned into $350/week. Two facts matter:
+## What it does
 
-1. **Many small bets make a 10x week *less* likely.** Lots of independent bets
-   average out toward expected value. `python -m kalshi_bot simulate` shows that
-   35 bets at 5c with a 4% true win rate reach $350 in ~0% of weeks. One
-   concentrated $35 bet reaches it in ~4% of weeks.
-2. **No strategy can beat the Markov bound:** P(end ≥ 10× stake) ≤ E[return] / 10.
-   If expected return is below 1.0× (typical for longshots), a 10x week happens
-   less than 10% of the time, however the bets are arranged.
+1. Pulls open game-winner markets from both venues (public data, no keys needed) for four
+   leagues by default: **NFL, college football, NBA and men's college basketball**. Change the
+   list with `ARB_LEAGUES` (league ids from `LEAGUES` in `kalshi_bot/matcher.py`).
+   **Men's sports only:** women's leagues are dropped from the list even if you add them, and any
+   game whose league, title or team names mark it as women's (for example "(W)") is rejected.
+2. Matches games with a strict matcher (`kalshi_bot/matcher.py`). A pair is only **verified** when
+   every check passes:
+   - **Sport and league** are known on both venues from an explicit map, and are the same.
+     Unknown sport on either side is never a match.
+   - **Start times** are within a tolerance (3 hours by default).
+   - **Both teams** match on the full normalized name or a curated alias. A shared city is not
+     a match ("Brisbane Heat" is not "Brisbane Bullets").
+   - **Settlement terms** read from each venue's rule text agree: regulation time or overtime,
+     how draws settle, the reschedule window, and what happens when a game is voided.
+   - **The two legs are complementary:** one pays exactly when the other loses.
+   Pairs that pass the hard checks but cannot be fully verified (a partial team name, rule
+   text the parser cannot read) are marked **needs review**. They are logged and never traded.
+3. Prices each verified pair from both order books. An arb is flagged only when the cost of
+   one contract on each side, plus both venues' fees, plus a slippage allowance, is under $1.00.
+   Both legs always get the same number of contracts, limited by the thinner book.
+4. In live mode only, places both legs and manages the risk (see [Live mode](#live-mode)).
 
-Cheap contracts are often *overpriced* (the favorite-longshot bias), and fee
-rounding can cost 25–33% on a single 3c contract. The bot therefore treats
-"is there an edge?" as an empirical question and refuses to bet when the answer is no.
+Edges larger than 8 cents per pair are treated as a wrong match, logged as "suspect" and skipped.
 
-## Backtest results (public data, Sep 2025 – Jan 2026)
+## Setup
 
-`python -m kalshi_bot backtest --download` pulls the free
-[TrevorJS/kalshi-trades](https://huggingface.co/datasets/TrevorJS/kalshi-trades) dataset
-(154M trades, CC-BY-4.0), runs everything below, and writes the bot's `data/calibration.json`.
+```bash
+git clone https://github.com/christionk9-del/bet && cd bet
+pip install -r requirements.txt pytest
+python -m pytest -q tests          # all tests should pass
+```
 
-**Real Kalshi combos, YES buyers, $ back per $1 after fees** (4.8M trades):
+Python 3.10 or newer.
 
-| Legs | Before Dec 15 | After Dec 15 |
+## Paper mode (default)
+
+```bash
+python -m kalshi_bot paper-run --minutes 10    # scan, log every candidate and why it passed or failed
+python -m kalshi_bot paper-report              # summary of everything logged so far
+python -m kalshi_bot arb --minutes 10          # same scan, quieter log
+```
+
+`paper-run` writes to `data/arb.sqlite`: every game it compared with the reason it was verified,
+sent to review or rejected, and every priced opportunity. `paper-report` prints:
+
+- games checked, verified matches, needs-review, rejected (with the check that failed)
+- verified locks seen, and how many were still there one second later
+- estimated P&L after fees and slippage on the locks that held
+
+A **verified lock** means the matcher checked both legs' settlement terms as complementary and
+the prices cleared $1.00 after costs. Paper fills are estimates: nothing confirms the size was
+really available.
+
+## Live mode
+
+Live trading sends real orders with real money. It needs all of these:
+
+1. API keys for both venues in environment variables (see [`.env.example`](.env.example)).
+   Keys are read from the environment only and are never printed or logged.
+2. The `--live` flag **and** `ARB_ENABLE_LIVE=yes`. Either one alone does nothing.
+
+```bash
+cp .env.example .env      # fill in your own values; .env is git-ignored
+set -a; . ./.env; set +a
+ARB_ENABLE_LIVE=yes python -m kalshi_bot arb --live --max-contracts 3 --max-cost 3
+```
+
+Safety controls (all configurable, defaults in `.env.example`):
+
+| Control | Default | What it does |
 |---|---|---|
-| 2 | 0.85 | 0.95 |
-| 3–4 | 0.73 | 0.93 |
-| 5–7 | 0.64 | 0.94 |
-| 8–11 | 0.44 | 0.78 |
-| 12+ | 0.30 | 0.63 |
+| Max stake per arb (`ARB_MAX_COST`) | $20 | Cap on both legs of one trade |
+| Max open exposure (`ARB_MAX_OPEN_EXPOSURE`) | $100 | Cap on filled trades whose games have not settled |
+| Daily stake cap (`ARB_DAILY_COST_CAP`) | $200 | Cap on total staked per day |
+| Daily loss limit (`ARB_DAILY_LOSS_LIMIT`) | $10 | Live trading stops for the day after this much realized loss |
+| Second-leg timeout (`ARB_LEG_TIMEOUT_S`) | 5 s | If leg two is not filled in time, leg one is sold back |
+| Kill switch | off | `touch data/KILL` or `ARB_KILL=1` stops all orders and the bot |
 
-- Sports single legs at pre-game prices returned 0.84–0.97 per $1 at every price.
-- The only leg types that were +EV before Oct 2025 *and* after: BTC daily price
-  (`KXBTCD`, 76–85c, 1.10) and some city daily-high temperatures (`KXHIGHDEN` 1.06,
-  `KXHIGHPHIL` 1.03, `KXHIGHCHI` 1.03). These are small samples and not sports.
-- The NO side of combos (being the house) returned about 1.01–1.03 for market makers,
-  and about 0.99 for takers in the later period.
+Both legs are fill-or-kill limit orders, the thinner book first. If the second leg does not
+fill, the first is sold back with immediate-or-cancel orders at falling prices, and the sale is
+checked against the venue's reported fill count. If the sale cannot be confirmed, the bot trips
+the kill switch and tells you which contracts are still open so you can close them by hand.
 
-**"Only bet the +EV ones"** (`python -m kalshi_bot pnl --ev-only`): combo types picked
-because they were +EV before Dec 15 returned about $1.15 per $1 afterwards, but only in
-3–5c combos, and **removing the single best day (Jan 25 upsets) drops it to $1.00**. Picking
-the +EV ones in hindsight always looks good; picked in advance, there's no reliable edge.
-The dataset floors sub-cent prices (1c recorded = ~1.6c real), so cheap combos look
-cheaper than they were; the report corrects for this.
+Start with the smallest sizes. Raise limits only after many live fills match the paper results.
 
-## +EV finder (sharp lines) — the edge source
+## Environment variables
 
-Kalshi's own price history showed no edge, so the bot's fair odds come from a sharp
-book instead: Pinnacle via [The Odds API](https://the-odds-api.com) (`export ODDS_API_KEY=...`;
-about 3 credits per sport per scan), devigged with the power method, matched to Kalshi
-game-winner, spread and total markets by ticker date, teams and exact line.
-
-```bash
-python -m kalshi_bot ev-scan --min-edge 0.02   # list + log +EV legs (edge after Kalshi fee)
-python -m kalshi_bot ev-settle                 # did logged legs really win more than they cost?
-python -m kalshi_bot combo-scan                # combos built only from sharp +EV legs (default --source sharp)
-python -m kalshi_bot combo-trade --quote-only  # real RFQ quotes vs sharp fair value
-```
-
-Run `ev-scan` a few times a day for 2–4 weeks before trusting it. `ev-settle` tells you
-whether the flagged legs beat their cost. Player props are not matched (sharp books post few).
-
-## Up/Down markets (binary options)
-
-`KXBTC15M`, `KXETH15M` etc. are digital options: fair P(up) = N(ln(S/K) / (sigma*sqrt(tau))).
-`python -m kalshi_bot updown-backtest` re-prices 1.36M real Kalshi BTC 15-min trades
-(Dec 2025 to Jan 2026) with Coinbase prices.
-
-- Kalshi prices are well calibrated; the model alone adds nothing with 1-minute data.
-- Tick-level test (Jan 20, 2026, 51,856 trades), betting when the model's edge is at least 10%:
-
-| BTC price delay | $ back per $1 |
-|---|---|
-| 0 s | 1.19 |
-| 2 s | 1.08 |
-| 5 s | 1.00 |
-| 15 s | 0.88 |
-
-  This is a speed game: the edge exists only if your price feed and orders beat other
-  bots by a few seconds. One day of data, so treat it as a lead, not proof.
-
-### Search for a profitable up/down rule (Nov 2026)
-
-Rules were searched on Mar–Sep 2026 (103.6M Kalshi trades), required to hold in three
-separate periods, then tested once on a locked holdout (Sep 21 – Nov 22, 6,026 windows).
-Tests and results are written down in `docs/updown_preregistered.txt`.
-
-| Idea | Search periods | Locked test | Verdict |
-|---|---|---|---|
-| Overnight favorites (85–99¢, 05–08 UTC) | $1.04–1.09 in all 3 | $1.005 (0.98–1.03) | fail |
-| Speed rule (fair value, 1 s delay, ≥10 pts) | — | $1.015 (0.87–1.16), 8 tick days | fail |
-| ~2,400 price / time / momentum / hour rules | 75 passed all 3 | — | consistent with chance |
-
-Across every Mar–Sep trade, takers got $0.969 per $1 and makers $1.005: the money in these
-markets goes to resting orders (market making), which needs order book history to test.
-
-### Kalshi <-> Polymarket US arbitrage (`kalshi_bot/arb.py`): sports and events
-
-Buys "pays if A" on one exchange and "pays if not A" on the other when the pair costs less
-than $1 after both taker fees, so the difference is locked in at settlement.
-
-- **Sports (default):** game winners matched by date and team names: NBA, NHL, MLB, WNBA,
-  college, plus soccer (per-team Yes/No), tennis, esports and cricket. NFL is off by default
-  (tie rules). Polymarket US lists only winner markets for games, with no spreads, totals or props yet.
-- **Events (review only):** politics, culture and finance questions matched by wording and
-  close date. Candidates are logged as `[REVIEW]` for you to check; they are never auto-traded.
-- **Crypto 15-minute Up/Down:** off by default (`--crypto` turns it on). Identical contracts
-  on both venues (BRTI settlement).
-- **Safety:** an edge above 8c per pair is treated as a wrong match and skipped (`[suspect]`).
-  "To advance" markets are skipped (they include extra time). Generic club words (FC, US, San)
-  never link two teams. Live mode is fill-or-kill on both legs with a balance check and caps.
-- **Fees:** Kalshi 0.07·p·(1−p); Polymarket US 0.0695·p·(1−p) with a 70% taker rebate through 2026-12-31.
-
-Findings (Nov 29-30, 2026): game-winner markets are tightly priced across the two venues
-(cheapest pair 99c before fees, median 100.5c). After the matching fixes, scans of about 100
-matched markets found no sports arbs and no credible event arbs. Early "arbs" of 35-67c per
-pair were all matching bugs.
-
-```bash
-python -m kalshi_bot arb                       # paper scan; nohup ./run_arb.sh & keeps it running
-python -m kalshi_bot arb-report
-export POLYMARKET_KEY_ID=... POLYMARKET_SECRET_KEY=...    # polymarket.us/developer (after KYC)
-export KALSHI_KEY_ID=... KALSHI_PRIVATE_KEY_PATH=~/kalshi.pem
-python -m kalshi_bot arb --live --max-contracts 3 --max-cost 3   # only if paper scans show real arbs
-```
-
-### BTC speed bot (`kalshi_bot/speedbot.py`)
-
-The one lead the backtests left: Kalshi's BTC 15-minute quotes lag Bitcoin by a few
-seconds. The bot streams Bitcoin from Coinbase, prices the contract the way it actually
-settles (60-second average of CF Benchmarks' BRTI before close vs before open), and buys
-the underpriced side when fair value beats the ask plus fee by 10 points or more.
-
-- One bet per 15-minute window, $1 by default, prices 10–90¢, 1–14 minutes left.
-- Skips if the BTC price is over 1 s old or the Kalshi book over 1.5 s old.
-- Kalshi book: WebSocket order book with your API key (fast); REST polling twice a second
-  without one (slower, for testing).
-- Live mode sends fill-or-kill orders only, capped by the daily budget and a daily loss limit.
-
-```bash
-pip install -r requirements.txt
-export KALSHI_KEY_ID=...  KALSHI_PRIVATE_KEY_PATH=~/kalshi.pem   # enables the fast WebSocket book
-nohup ./run_speedbot.sh &                  # paper, restarts itself; log in data/speedbot.log
-python -m kalshi_bot speedbot-report       # P&L with 90% range, latency, model calibration
-./run_speedbot.sh --live                   # only after ~500 paper windows hold above $1.05 per $1
-```
-
-Try the order flow on Kalshi's demo exchange first:
-`KALSHI_BASE_URL=https://demo-api.kalshi.co/trade-api/v2`. The WebSocket message format
-and the `time_in_force` order field follow Kalshi's docs but have not been run against the
-real API from the build environment, which has no Kalshi key. Coinbase stands in for BRTI,
-so a gap between them shows up as model error; check the calibration lines in the report.
-
-### Take-profit rules on BTC up/down (`kalshi_bot/updown_tp.py`)
-
-Entries pay the real ask, exits get the real bid, taker fee on both legs.
-
-| Rule | Dec–Jan | Mar–Sep 2026 (out of sample) |
+| Variable | Needed for | Meaning |
 |---|---|---|
-| DOWN 20–35¢, 2–3 min in, sell at +20% | $0.82 per $1 (901 trades) | **$0.79** (2,193 trades) |
-| Same, hold to settlement | — | $0.82 |
-| DOWN 20–35¢ in first 45 s, hold (best Dec–Jan find) | $1.25 test half | **$0.89** (997 trades) |
+| `KALSHI_KEY_ID`, `KALSHI_PRIVATE_KEY_PATH` | live | Kalshi API key id and path to its private key file |
+| `POLYMARKET_KEY_ID`, `POLYMARKET_SECRET_KEY` | live | Polymarket US API key id and Ed25519 secret |
+| `ARB_ENABLE_LIVE` | live | Must be `yes`, together with `--live` |
+| `ARB_KILL`, `ARB_KILL_FILE` | optional | Kill switch |
+| `ARB_MAX_COST`, `ARB_MAX_CONTRACTS`, `ARB_MAX_OPEN_EXPOSURE`, `ARB_DAILY_COST_CAP`, `ARB_DAILY_LOSS_LIMIT`, `ARB_LEG_TIMEOUT_S` | optional | Limits |
+| `ARB_LEAGUES` | optional | Leagues to scan, comma-separated. Default `nfl,ncaaf,nba,ncaamb` |
+| `ARB_MIN_EDGE`, `ARB_SLIPPAGE`, `ARB_START_TOLERANCE_HOURS` | optional | Pricing and matching thresholds |
+| `ARB_KALSHI_TAKER`, `ARB_PM_TAKER`, `ARB_PM_REBATE_FRAC` | optional | Fee schedule |
+| `ODDS_API_KEY` | optional | Sportsbook arb scanner (`oddsapi-arbs`) |
 
-Sweeping 840 rules (side, entry window, price band, take-profit, taker/maker entry and exit)
-over 5 separate periods: none profitable in all 5; the most robust are favorites at 80–92¢
-at about break-even. Returns rise with price (10–20¢: $0.80 ... 80–92¢: $0.96): cheap sides
-are the most overpriced. A take-profit raises the win rate but not the return.
+## Fees
 
-## Combo (parlay) system — the main strategy
+- Kalshi taker fee: `0.07 x contracts x p x (1 - p)`, rounded up to the cent per order.
+- Polymarket US taker fee: `0.0695 x contracts x p x (1 - p)`, with a 70% taker rebate through
+  2026-12-31.
 
-A combo multiplies its legs, so a small edge per leg becomes a big edge on the
-ticket, and a small markup per leg becomes a big loss. The engine:
+Both schedules are settings, not constants. Fees change: check each venue's current schedule and
+update the `ARB_*` values before trusting any number this prints.
 
-1. **Calibrates every leg type** (by series, category and price bucket, 1–99c) from settled markets.
-2. **Builds combos only from underpriced legs**: estimated win rate ≥ price + 1 point
-   (shrunk toward the market price), legs priced 40–92c, **max 1 leg per game** so
-   multiplying probabilities is honest. Same-game legs move together.
-3. **Requests a real quote (RFQ)** and accepts only if model EV ≥ 1.15× the quoted
-   price after fees; otherwise it cancels the request.
-4. **Sizes to the shared budget**: $5 a combo, at most $5 a day and $35 a week.
+## Risks
 
-```bash
-python -m kalshi_bot calibrate                 # once a week or so
-python -m kalshi_bot combo-scan                # what it would build right now
-python -m kalshi_bot combo-trade               # paper: quote simulated as fair x 1.20
-python -m kalshi_bot combo-trade --quote-only  # real quotes from market makers, never accepts
-python -m kalshi_bot combo-settle              # settle + P&L vs model
-python -m kalshi_bot combo-trade --live        # only after paper results justify it
-python -m kalshi_bot combo --cost 9.86 --payout 1562.50 --legs 16   # evaluate any ticket
-```
+- **Fills.** Prices move in milliseconds. One leg can fill and the other not; getting out of the
+  filled leg costs money. Paper results overstate what live trading gets.
+- **Fees.** Fees take most of a small edge, and rounding hits small orders hardest. A fee change
+  or the end of a rebate can turn a logged arb into a loss.
+- **Settlement-rule differences.** The matcher reads the rule text, but it reads keywords. Two
+  venues can settle the same game differently (overtime, draws, retirements, postponements,
+  voids). When a game is voided, each venue pays its own "fair price", and the two may not add up
+  to $1.00. Read both markets' rules yourself before trading a league for the first time.
+- **NFL ties.** An NFL pair is only treated as complementary because both venues currently settle
+  a tie at $0.50 per side. The matcher checks that wording on every scan, and rejects the pair if
+  either venue's rule changes.
+- **Wrong matches.** The matcher is strict, and regression tests cover the mismatches found so
+  far, but a new league, a renamed team or a changed API field can produce a pair it has not seen.
+- **Account limits.** Venues can limit, suspend or close accounts, cap order sizes, or delay
+  withdrawals. Money sitting on two venues is exposed to both.
+- **Jurisdiction and terms of service.** Whether you may use each venue, and whether automated
+  trading is allowed, depends on where you live and on each venue's terms. Checking that is your
+  job.
+- **Software.** This is unaudited hobby code. It has tests, not guarantees.
 
-Run `--quote-only` for a week or two. It records how much market makers mark up
-combos versus the leg prices, which is the number that decides whether this can win.
-Test the live flow on the demo exchange first:
-`KALSHI_BASE_URL=https://demo-api.kalshi.co/trade-api/v2`.
+Nothing here is financial advice. Paper results so far have found very few real arbs: matched
+game-winner pairs usually cost 99 to 100.5 cents before fees.
 
-The combo/RFQ endpoints in `client.py` follow Kalshi's published docs but were not
-exercised against the real API from the build environment. Verify field names there.
+## Adding a league
 
-## Workflow (single tail bets)
-
-```bash
-pip install -r requirements.txt
-
-# 1. Measure reality: how often do 2-15c contracts actually win? (public data, no key)
-python -m kalshi_bot calibrate --max-events 3000
-
-# 2. See current positive-edge candidates (often: none)
-python -m kalshi_bot scan
-
-# 3. Paper trade for several weeks (daily cron), settle, compare to the model
-python -m kalshi_bot trade
-python -m kalshi_bot settle
-python -m kalshi_bot stats
-
-# 4. Only if paper profit is real and sizable: go live
-export KALSHI_KEY_ID=...  KALSHI_PRIVATE_KEY_PATH=~/kalshi.pem
-python -m kalshi_bot trade --live
-```
-
-## Hard limits (env-overridable, see `kalshi_bot/config.py`)
-
-| Setting | Default |
-|---|---|
-| Daily budget | $5 |
-| Weekly budget | $35 |
-| Max per bet | $1 |
-| Max bets per day | 5 |
-| Tail price range | 2–15c |
-| One open bet per event | yes (outcomes in one event are correlated) |
-| Required edge after fees | ≥ 1c per contract, on a shrunk, lower-bounded estimate |
+Edit `LEAGUES` in `kalshi_bot/matcher.py`: the sport, whether a draw is possible, the Kalshi
+series ticker and the Polymarket slug prefix. If Kalshi labels teams by city in that league, add
+a `TEAM_ALIASES` table. Then run a paper scan and read the `[candidate]` lines before trusting it.
 
 ## Layout
 
-- `kalshi_bot/client.py` — signed Kalshi v2 API client
-- `kalshi_bot/fees.py` — taker-fee model (verify against Kalshi's current fee schedule)
-- `kalshi_bot/calibration.py` — win rate by price bucket and category from settled markets
-- `kalshi_bot/strategy.py` — candidate selection with shrinkage toward market price
-- `kalshi_bot/ledger.py` — SQLite ledger, budget enforcement, settlement, P&L
-- `kalshi_bot/simulate.py` — weekly Monte Carlo for the 10x target
+| Path | What |
+|---|---|
+| `kalshi_bot/matcher.py` | League map, team-name matching, settlement-term parser, the match checks |
+| `kalshi_bot/arb.py` | Order books, fee math, pricing, live execution and safety, reports |
+| `kalshi_bot/oddsapi_arbs.py` | Separate sportsbook arb scanner on The Odds API |
+| `tests/` | `test_matcher.py` (matching regressions), `test_safety.py` (live safety), `test_arb.py` (fees, pricing) |
+| `scripts/hourly_scan.py` | Scheduled paper scan that writes `scans/latest.md` |
+| `docs/RESEARCH.md` | Earlier research in this repo: backtests, EV finder, up/down and combo studies |
+| `.claude/skills/thorp-bot/` | Kelly / expected-value bet-sizing helper |
+
+## License
+
+All rights reserved (see [LICENSE](LICENSE)). The code is public to read, but you may not copy,
+change, share or use it without the owner's written permission. It comes with no warranty.
