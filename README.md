@@ -163,4 +163,5 @@ a `TEAM_ALIASES` table. Then run a paper scan and read the `[candidate]` lines b
 
 ## License
 
-No license file yet. Until one is added, all rights are reserved by the owner.
+All rights reserved (see [LICENSE](LICENSE)). The code is public to read, but you may not copy,
+change, share or use it without the owner's written permission. It comes with no warranty.
