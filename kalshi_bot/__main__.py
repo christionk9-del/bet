@@ -1,10 +1,14 @@
-"""CLI.  python -m kalshi_bot {calibrate|scan|trade|settle|stats|simulate}"""
+"""CLI.  python -m kalshi_bot setup | paper-run | paper-report | arb | ...  (run with -h for all)"""
 import argparse
 import json
 import sys
 
-from . import calibration
-from .config import CONFIG
+from . import envfile
+
+envfile.load()           # settings and keys from .env (never overrides the shell); must run before config is read
+
+from . import calibration  # noqa: E402
+from .config import CONFIG  # noqa: E402
 
 
 def cmd_calibrate(a):
@@ -251,6 +255,11 @@ def cmd_arb(a, audit=False):
         print("[stop]")
 
 
+def cmd_setup(a):
+    from . import setup_wizard
+    sys.exit(setup_wizard.check() if a.check else setup_wizard.run())
+
+
 def cmd_paper_run(a):
     a.live = False
     cmd_arb(a, audit=True)
@@ -324,6 +333,9 @@ def main():
         x.add_argument("--no-sports", action="store_true"); x.add_argument("--live-games", action="store_true")
     ar.set_defaults(f=cmd_arb); pr.set_defaults(f=cmd_paper_run)
     sp.add_parser("paper-report", help="summary of the paper forward test").set_defaults(f=cmd_paper_report)
+    su = sp.add_parser("setup", help="guided setup: keys, read-only key check, limits, .env, schedule")
+    su.add_argument("--check", action="store_true", help="only re-check the keys in .env (read-only)")
+    su.set_defaults(f=cmd_setup)
     sp.add_parser("arb-report").set_defaults(f=cmd_arb_report)
     sb = sp.add_parser("speedbot", help="streaming BTC 15-min speed bot (paper unless --live)")
     sb.add_argument("--live", action="store_true"); sb.add_argument("--edge", type=float, default=0.10)
