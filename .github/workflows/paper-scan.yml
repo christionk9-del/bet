@@ -9,7 +9,7 @@ on:
         description: "How many minutes to scan"
         default: "5"
         type: choice
-        options: ["2", "5", "10", "15"]
+        options: ["2", "5", "15", "30", "60", "120"]
   schedule:
     # Cron is UTC. Both hours are listed so one of them is 7 AM / 4 PM Central in winter and in
     # summer; the "Right hour?" step skips the other one.
@@ -28,7 +28,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 150
     env:
       ARB_ENABLE_LIVE: "no"
     steps:
@@ -50,17 +50,19 @@ jobs:
       - name: Install
         if: steps.gate.outputs.run == 'yes'
         run: pip install -r requirements.txt
-      - name: Scan (paper only)
+      - name: Scan (paper only) - open this step to watch trades live
         if: steps.gate.outputs.run == 'yes'
         run: |
           python scripts/hourly_scan.py --minutes "${{ inputs.minutes || '5' }}"
           cat scans/latest.md >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          cat scans/trades.md >> "$GITHUB_STEP_SUMMARY"
       - name: Save results to the repo
         if: steps.gate.outputs.run == 'yes' && github.event_name != 'pull_request'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add scans/latest.md scans/history.csv
+          git add scans/latest.md scans/history.csv scans/trades.csv scans/trades.md
           git commit -m "Paper scan $(date -u +'%Y-%m-%d %H:%M UTC')" || exit 0
           git pull --rebase origin "${{ github.ref_name }}"
           git push origin "HEAD:${{ github.ref_name }}"

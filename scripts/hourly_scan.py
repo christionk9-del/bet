@@ -5,6 +5,7 @@ orders), then write scans/latest.md and append scans/history.csv.
   python3 scripts/hourly_scan.py [--minutes 8]
 """
 import argparse, csv, json, os, sqlite3, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,9 +18,24 @@ def main():
     os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
     start = time.time()
     env = {k: v for k, v in os.environ.items() if k != "ARB_ENABLE_LIVE"}       # paper only, always
-    proc = subprocess.run([sys.executable, "-m", "kalshi_bot", "arb", "--minutes", str(a.minutes)],
-                          cwd=ROOT, capture_output=True, text=True, timeout=a.minutes * 60 + 900, env=env)
-    log = (proc.stdout + proc.stderr).splitlines()
+    env["PYTHONUNBUFFERED"] = "1"
+    # Stream the scanner's output as it runs, so a GitHub Actions log (or a terminal) shows each
+    # priced pair and trade live. Lines are also kept for the summary.
+    proc = subprocess.Popen([sys.executable, "-u", "-m", "kalshi_bot", "arb", "--minutes", str(a.minutes)],
+                            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    log, deadline = [], time.time() + a.minutes * 60 + 900
+    for line in proc.stdout:
+        line = line.rstrip("\n")
+        log.append(line)
+        stamp = datetime.now(timezone.utc).strftime("%H:%M:%S")
+        if line.startswith(("[paper]", "[live]")):
+            print(f"{stamp} TRADE {line}", flush=True)
+        else:
+            print(f"{stamp} {line}", flush=True)
+        if time.time() > deadline:
+            proc.kill()
+            break
+    proc.wait()
     rows, cands = [], []
     if os.path.exists(DB):
         con = sqlite3.connect(DB)
@@ -78,6 +94,14 @@ def main():
         w.writerow([now, a.minutes, len(cands), by.get("verified", 0), by.get("rejected", 0), len(locks), len(review),
                     len(suspect), round(100 * max((r[13] for r in locks), default=0), 2),
                     round(sum(r[12] for r in locks if r[14]), 2), proc.returncode])
+    try:
+        from kalshi_bot import trade_log
+        rows = trade_log.update(DB, os.path.join(ROOT, "scans", "trades.csv"), os.path.join(ROOT, "scans", "trades.md"))
+        s = trade_log.summary(rows)["paper"]
+        print(f"Trade log: {s['trades']} paper trades, {s['settled']} settled, realized P&L ${s['realized']:+.2f}. "
+              "See scans/trades.md")
+    except Exception as e:  # noqa: BLE001  the scan summary still stands
+        print(f"Trade log update failed: {type(e).__name__}: {e}")
     print("\n".join(out))
 
 
