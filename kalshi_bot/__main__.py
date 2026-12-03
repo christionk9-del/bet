@@ -230,21 +230,36 @@ def cmd_speedbot_report(a):
     report()
 
 
-def cmd_arb(a):
-    from .arb import ArbBot, ArbConfig, PolyClient
-    cfg = ArbConfig(live=a.live, min_edge=a.min_edge, max_contracts=a.max_contracts, max_cost=a.max_cost,
-                    crypto=a.crypto, sports=not a.no_sports, events=not a.no_events, include_live_games=a.live_games)
+def cmd_arb(a, audit=False):
+    from .arb import ArbBot, ArbConfig, PolyClient, LIVE_ENV, live_enabled
+    live = bool(getattr(a, "live", False))
+    cfg = ArbConfig.from_env(live=live, min_edge=a.min_edge, max_contracts=a.max_contracts, max_cost=a.max_cost,
+                             crypto=a.crypto, sports=not a.no_sports, events=not a.no_events,
+                             include_live_games=a.live_games)
     kalshi = None
-    if a.live:
+    if live:
+        if not live_enabled():
+            sys.exit(f"Live trading needs both --live and {LIVE_ENV}=yes in the environment. Nothing was sent.")
         from .client import KalshiClient
         pm = PolyClient()
         if not (CONFIG.key_id and pm.authed):
             sys.exit("Live arb needs KALSHI_KEY_ID/KALSHI_PRIVATE_KEY_PATH and POLYMARKET_KEY_ID/POLYMARKET_SECRET_KEY.")
         kalshi = KalshiClient()
     try:
-        ArbBot(cfg, kalshi=kalshi).run(minutes=a.minutes)
+        ArbBot(cfg, kalshi=kalshi, audit=audit).run(minutes=a.minutes)
     except KeyboardInterrupt:
         print("[stop]")
+
+
+def cmd_paper_run(a):
+    a.live = False
+    cmd_arb(a, audit=True)
+    cmd_paper_report(a)
+
+
+def cmd_paper_report(a):
+    from .arb import paper_report
+    paper_report()
 
 
 def cmd_arb_report(a):
@@ -298,12 +313,17 @@ def main():
     oa.add_argument("--bankroll", type=float, default=100.0); oa.add_argument("--exclude", default="")
     oa.set_defaults(f=cmd_oddsapi_arbs)
     ar = sp.add_parser("arb", help="Kalshi <-> Polymarket US arbitrage (paper unless --live)")
-    ar.add_argument("--live", action="store_true"); ar.add_argument("--minutes", type=float)
-    ar.add_argument("--min-edge", type=float, default=0.01); ar.add_argument("--max-contracts", type=int, default=20)
-    ar.add_argument("--max-cost", type=float, default=20.0); ar.add_argument("--crypto", action="store_true", help="also scan 15-minute crypto Up/Down")
-    ar.add_argument("--no-events", action="store_true", help="skip the politics/culture review-only candidate scan")
-    ar.add_argument("--no-sports", action="store_true"); ar.add_argument("--live-games", action="store_true")
-    ar.set_defaults(f=cmd_arb)
+    ar.add_argument("--live", action="store_true", help="send real orders; also needs ARB_ENABLE_LIVE=yes")
+    pr = sp.add_parser("paper-run", help="paper forward test: logs every candidate and why it passed or failed")
+    for x in (ar, pr):
+        x.add_argument("--minutes", type=float)
+        x.add_argument("--min-edge", type=float, default=None); x.add_argument("--max-contracts", type=int, default=None)
+        x.add_argument("--max-cost", type=float, default=None, help="max stake per arb, dollars")
+        x.add_argument("--crypto", action="store_true", help="also scan 15-minute crypto Up/Down")
+        x.add_argument("--no-events", action="store_true", help="skip the politics/culture review-only candidate scan")
+        x.add_argument("--no-sports", action="store_true"); x.add_argument("--live-games", action="store_true")
+    ar.set_defaults(f=cmd_arb); pr.set_defaults(f=cmd_paper_run)
+    sp.add_parser("paper-report", help="summary of the paper forward test").set_defaults(f=cmd_paper_report)
     sp.add_parser("arb-report").set_defaults(f=cmd_arb_report)
     sb = sp.add_parser("speedbot", help="streaming BTC 15-min speed bot (paper unless --live)")
     sb.add_argument("--live", action="store_true"); sb.add_argument("--edge", type=float, default=0.10)

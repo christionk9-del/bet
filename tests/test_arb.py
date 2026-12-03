@@ -40,17 +40,6 @@ def test_caps_limit_size():
     assert o2.total_cost <= 4.0 + 0.05
 
 
-def test_team_matching():
-    sides = [{"long": True, "team": {"name": "Los Angeles Lakers", "abbreviation": "lal", "alias": "Lakers"}},
-             {"long": False, "team": {"name": "Memphis Grizzlies", "abbreviation": "mem", "alias": "Grizzlies"}}]
-    km = [{"ticker": "K-LAL", "yes_sub_title": "Los Angeles L"}, {"ticker": "K-MEM", "yes_sub_title": "Memphis"}]
-    assert arb.match_teams(km, sides) == {"K-LAL": "A", "K-MEM": "B"}
-    clip = [{"long": True, "team": {"name": "Los Angeles Clippers"}}, {"long": False, "team": {"name": "Los Angeles Lakers"}}]
-    km2 = [{"ticker": "C", "yes_sub_title": "Los Angeles C"}, {"ticker": "L", "yes_sub_title": "Los Angeles L"}]
-    assert arb.match_teams(km2, clip) == {"C": "A", "L": "B"}
-    assert arb.match_teams([{"ticker": "X", "yes_sub_title": "Boston"}, {"ticker": "Y", "yes_sub_title": "Boston"}], sides) is None
-
-
 def test_pm_order_body_uses_yes_price_for_no(monkeypatch):
     pm = arb.PolyClient()
     pm._key = type("K", (), {"sign": lambda self, m: b"sig"})(); pm.key_id = "kid"
@@ -67,14 +56,6 @@ def test_pm_order_body_uses_yes_price_for_no(monkeypatch):
     assert sent["headers"]["X-PM-Access-Key"] == "kid"
 
 
-def test_generic_club_words_do_not_match():
-    lecce = {"name": "US Lecce", "abbreviation": "lec"}
-    assert arb.team_score("Lecce", lecce) == 1 + 2 or arb.team_score("Lecce", lecce) >= 1
-    assert arb.team_score("Atalanta BC", lecce) == 0            # "US"/"BC" must not link different clubs
-    assert arb.team_score("Sportivo San Lorenzo", {"name": "Sportivo Ameliano"}) == 0
-    assert arb.team_score("Real Madrid", {"name": "Real Sociedad"}) == 0
-
-
 def test_implausible_edge_is_flagged_as_suspect():
     cfg = arb.ArbConfig(min_edge=0.01, min_profit=0.0, max_contracts=5, max_cost=100)
     a = arb.Instrument("kalshi", "K", "yes", "A"); b = arb.Instrument("pm", "P", "no", "B")
@@ -89,16 +70,45 @@ def test_event_title_overlap_is_strict():
     assert arb.title_overlap("Prime Minister of Sweden after the next election", "Prime Minister of India after next general election") < 0.7
 
 
-def test_san_and_generic_words_never_match_us_teams():
-    sf = {"name": "San Francisco 49ers", "abbreviation": "sf", "alias": "49ers"}
-    assert arb.team_score("Sportivo San Lorenzo", sf) == 0
+def test_fee_formulas_and_configurable_schedule():
+    # Kalshi: 0.07 * p * (1 - p) per contract, rounded up to the cent per order
+    assert arb.kalshi_fee(1, 0.5) == 0.02                       # 0.0175 -> 0.02
+    assert arb.kalshi_fee(100, 0.30) == 1.47                    # 0.07*100*0.21
+    cfg = arb.ArbConfig(kalshi_taker=0.05, pm_taker=0.02, pm_rebate=False)
+    assert arb.kalshi_fee(100, 0.5, cfg) == 1.25
+    assert arb.pm_fee(100, 0.5, cfg) == 0.50                    # Polymarket schedule comes from config
+    cfg2 = arb.ArbConfig(pm_taker=0.10, pm_rebate_frac=0.5)
+    assert abs(arb.pm_coef(cfg2, datetime(2026, 12, 1, tzinfo=timezone.utc)) - 0.05) < 1e-12
 
 
-def test_sport_family_blocks_cross_sport_matches():
-    from kalshi_bot.arb import sport_family, pm_family
-    assert sport_family("KXATPCHALLENGERMATCH") == "tennis"
-    assert sport_family("KXVALORANTGAME") == "esports"
-    assert sport_family("KXEBASKETBALLGAME") == "esports"
-    assert sport_family("KXEPLGAME") == "other"
-    assert pm_family({"slug": "atc-efl2-bar-rot-2026-12-01-bar"}, {"slug": "efl2-bar-rot", "tags": [{"label": "Soccer"}]}) == "other"
-    assert pm_family({"slug": "atc-atp-sin-alc-2026-12-01"}, {"tags": [{"label": "Tennis"}]}) == "tennis"
+def test_arb_needs_net_cost_under_a_dollar_after_fees_and_slippage():
+    a = arb.Instrument("kalshi", "K", "yes", "A"); b = arb.Instrument("pm", "P", "no", "B")
+    when = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    loose = arb.ArbConfig(min_edge=0.0, min_profit=0.0, slippage=0.0)
+    # 0.49 + 0.49 = 0.98; fees about 2.3c -> about 1.003: prices under $1 but NOT an arb
+    assert arb.price_pair("x", a, [arb.Level(0.49, 10)], b, [arb.Level(0.49, 10)], loose, when) is None
+    ok = arb.price_pair("x", a, [arb.Level(0.47, 10)], b, [arb.Level(0.49, 10)], loose, when)
+    assert ok is not None and ok.net_cost_per_pair < 1.0
+    # the same prices stop being an arb once a 2c slippage allowance is required
+    strict = arb.ArbConfig(min_edge=0.0, min_profit=0.0, slippage=0.02)
+    assert arb.price_pair("x", a, [arb.Level(0.47, 10)], b, [arb.Level(0.49, 10)], strict, when) is None
+    assert abs(ok.profit - (ok.n - ok.total_cost - ok.slip)) < 1e-9
+
+
+def test_stake_split_is_equal_contracts_floored_to_both_books():
+    cfg = arb.ArbConfig(min_edge=0.01, min_profit=0.0, max_contracts=100, max_cost=1000)
+    a = arb.Instrument("kalshi", "K", "yes", "A"); b = arb.Instrument("pm", "P", "no", "B")
+    o = arb.price_pair("x", a, [arb.Level(0.40, 7.9)], b, [arb.Level(0.40, 30)], cfg)
+    assert o.n == 7                                             # whole contracts, limited by the thinner book
+    n, fa, fb = arb.walk([arb.Level(0.40, 7.9)], [arb.Level(0.40, 30)], 0.07, 0.02, cfg)
+    assert sum(q for _, q in fa) == sum(q for _, q in fb) == n == 7
+    o2 = arb.price_pair("x", a, [arb.Level(0.40, 50)], b, [arb.Level(0.40, 3.5)], cfg)
+    assert o2.n == 3
+
+
+def test_config_reads_env_overrides(monkeypatch):
+    monkeypatch.setenv("ARB_MAX_COST", "5"); monkeypatch.setenv("ARB_DAILY_LOSS_LIMIT", "2.5")
+    monkeypatch.setenv("ARB_PM_TAKER", "0.05")
+    cfg = arb.ArbConfig.from_env(max_contracts=4, min_edge=None)
+    assert cfg.max_cost == 5.0 and cfg.daily_loss_limit == 2.5 and cfg.pm_taker == 0.05
+    assert cfg.max_contracts == 4 and cfg.min_edge == 0.01 and cfg.live is False

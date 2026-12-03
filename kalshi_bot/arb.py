@@ -5,24 +5,27 @@ happens: "pays if A" on one venue plus "pays if not A" on the other. If both cos
 than $1 combined, after both taker fees, the difference is locked in at settlement.
 
 Matched market families
-  * BTC 15-minute Up/Down: identical contracts. Both exchanges settle on CF Benchmarks'
-    BRTI, 60-second average before the window opens vs. before it closes, YES if close >=
-    open. The bot also requires Kalshi's floor_strike == Polymarket's priceToBeat.
-  * Game winners (NBA, NHL, MLB, WNBA, college basketball/football): matched by game date
-    and team names. Leagues with ties (NFL) are off by default because tie and
-    postponement rules can differ between the venues.
+  * Game winners: matched by kalshi_bot/matcher.py. A pair needs the same sport and league
+    (explicit map; unknown never matches), start times within a tolerance, both teams
+    matched on full names or curated aliases, and settlement terms that agree on both
+    venues. Pairs the matcher cannot fully verify are "review": paper only, never traded.
+  * BTC/ETH/SOL/XRP 15-minute Up/Down (off by default): identical contracts; the bot also
+    requires Kalshi's floor_strike == Polymarket's priceToBeat.
 
-Execution (live): both legs are fill-or-kill limit orders, the thinner leg first. If the
-second leg doesn't fill, one IOC retry at a slightly worse price is allowed only if the
-pair still costs <= $1 + max_unwind_loss; otherwise the first leg is sold back (IOC).
+Safety (live): PAPER is the default. Live needs BOTH --live and ARB_ENABLE_LIVE=yes.
+Per-trade, open-exposure and daily caps, a daily loss limit, and a kill switch (a file,
+data/KILL by default, or ARB_KILL=1) all apply. Both legs are fill-or-kill limit orders,
+the thinner leg first. If the second leg is not filled within leg_timeout_s, the first
+leg is sold back and the sale is verified from the venue's fill count; an unverified
+unwind trips the kill switch.
 
-Fees (verify; they change):
+Fees (configurable in ArbConfig / ARB_* env vars; verify, they change):
   Kalshi taker   0.07   x contracts x p x (1 - p), rounded up to the cent per order
   Polymarket US  0.0695 x contracts x p x (1 - p); 70% taker rebate through 2026-12-31
 
-    python -m kalshi_bot arb                 # paper scan, crypto + sports
-    python -m kalshi_bot arb --live          # needs Kalshi and Polymarket US API keys
-    python -m kalshi_bot arb-report
+    python -m kalshi_bot arb                 # paper scan
+    python -m kalshi_bot paper-run           # paper scan that logs every candidate and why
+    python -m kalshi_bot paper-report        # verified locks, rejects by reason, estimated P&L
 """
 import base64
 import math
@@ -37,6 +40,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from . import matcher
+
 PM_PUBLIC = "https://gateway.polymarket.us"
 PM_TRADE = "https://api.polymarket.us"
 KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
@@ -48,42 +53,72 @@ PM_REBATE = 0.70
 PM_REBATE_UNTIL = datetime(2027, 1, 1, tzinfo=timezone.utc)   # "through December 31, 2026"
 
 CRYPTO_SERIES = {"btc": "KXBTC15M", "eth": "KXETH15M", "sol": "KXSOL15M", "xrp": "KXXRP15M", "doge": "KXDOGE15M"}
-LEAGUE_SERIES = {"nba": "KXNBAGAME", "nhl": "KXNHLGAME", "mlb": "KXMLBGAME", "wnba": "KXWNBAGAME",
-                 "cbb": "KXNCAAMBGAME", "ncaab": "KXNCAAMBGAME", "cfb": "KXNCAAFGAME", "ncaaf": "KXNCAAFGAME",
-                 "nfl": "KXNFLGAME"}
-DEFAULT_LEAGUES = ("nba", "nhl", "mlb", "wnba", "cbb", "ncaab", "cfb", "ncaaf")
+LIVE_ENV = "ARB_ENABLE_LIVE"      # live trading needs --live AND this env var set to yes
+KILL_ENV = "ARB_KILL"
 
 
 # ------------------------------------------------------------------ config
 @dataclass
 class ArbConfig:
-    min_edge: float = 0.01          # profit per contract pair after fees, dollars
+    min_edge: float = 0.01          # profit per contract pair after fees and slippage, dollars
     min_profit: float = 0.10        # per trade, dollars
+    slippage: float = 0.005         # allowance per contract pair, dollars, on top of fees
     max_contracts: int = 20         # per trade
-    max_cost: float = 20.0          # dollars per trade (both legs)
+    max_cost: float = 20.0          # max stake per arb, dollars (both legs)
     daily_cost_cap: float = 200.0   # dollars per day (both legs)
+    max_open_exposure: float = 100.0  # dollars in filled trades whose games have not settled
+    daily_loss_limit: float = 10.0  # realized loss (unwinds) per day that stops live trading
     max_unwind_loss: float = 0.02   # per contract pair, for the second-leg retry
+    leg_timeout_s: float = 5.0      # seconds to get the second leg before unwinding the first
+    unwind_attempts: int = 4        # sell-back tries, each at a lower price
+    unwind_step: float = 0.03       # dollars lower per sell-back try
     max_plausible_edge: float = 0.08  # real arbs between liquid venues are 1-3c; more means a wrong match
-    pm_rebate: bool = True          # count Polymarket's taker rebate (through 2026-12-31)
+    start_tolerance_hours: float = 3.0  # both venues' start times must be this close
+    kalshi_taker: float = KALSHI_TAKER
+    pm_taker: float = PM_TAKER
+    pm_rebate_frac: float = PM_REBATE
+    pm_rebate_until: datetime = PM_REBATE_UNTIL
+    pm_rebate: bool = True          # count Polymarket's taker rebate until pm_rebate_until
     include_live_games: bool = False
-    leagues: tuple = DEFAULT_LEAGUES
-    crypto: bool = False            # 15-minute crypto Up/Down; off by default (sports/events are the focus)
-    sports: bool = True             # game winners: US leagues, soccer, tennis, esports, cricket
+    leagues: tuple = ()             # league ids from matcher.LEAGUES to scan; empty = all mapped
+    crypto: bool = False            # 15-minute crypto Up/Down; off by default
+    sports: bool = True             # game winners in mapped leagues
     events: bool = True             # politics/culture/finance candidates; REVIEW ONLY, never auto-traded
     event_min_overlap: float = 0.7  # word overlap (Jaccard) needed to propose an event match
     crypto_min_secs_left: int = 90
     crypto_every: float = 2.0       # seconds between scans of one crypto pair
     sports_every: float = 20.0      # seconds between scans of one game
+    kill_file: str = "data/KILL"    # if this file exists, no orders are sent and the bot stops
     live: bool = False
 
+    @classmethod
+    def from_env(cls, **over):
+        """Defaults, then ARB_<FIELD> environment variables (numbers only), then keyword overrides."""
+        cfg = cls()
+        for name, default in list(vars(cfg).items()):
+            raw = os.environ.get("ARB_" + name.upper())
+            if raw is not None and isinstance(default, (int, float)) and not isinstance(default, bool):
+                setattr(cfg, name, type(default)(float(raw)))
+        if os.environ.get("ARB_KILL_FILE"):
+            cfg.kill_file = os.environ["ARB_KILL_FILE"]
+        for k, v in over.items():
+            if v is not None:
+                setattr(cfg, k, v)
+        return cfg
 
-def kalshi_fee(n, p):
-    return math.ceil(KALSHI_TAKER * n * p * (1 - p) * 100 - 1e-9) / 100
+
+def live_enabled():
+    return os.environ.get(LIVE_ENV, "").strip().lower() in ("1", "yes", "true")
+
+
+def kalshi_fee(n, p, cfg=None):
+    rate = cfg.kalshi_taker if cfg else KALSHI_TAKER
+    return math.ceil(rate * n * p * (1 - p) * 100 - 1e-9) / 100
 
 
 def pm_coef(cfg, now=None):
     now = now or datetime.now(timezone.utc)
-    return PM_TAKER * (1 - PM_REBATE) if cfg.pm_rebate and now < PM_REBATE_UNTIL else PM_TAKER
+    return cfg.pm_taker * (1 - cfg.pm_rebate_frac) if cfg.pm_rebate and now < cfg.pm_rebate_until else cfg.pm_taker
 
 
 def pm_fee(n, p, cfg, now=None):
@@ -152,14 +187,21 @@ class Opportunity:
     depth_a: float
     depth_b: float
     suspect: bool = False
+    slip: float = 0.0       # slippage allowance for the whole trade, dollars
 
     @property
     def total_cost(self):
+        """Prices plus both venues' fees: the cash the trade needs."""
         return self.cost_a + self.cost_b + self.fee_a + self.fee_b
 
     @property
+    def net_cost_per_pair(self):
+        """Prices + fees + slippage allowance per paired contract. An arb needs this below $1.00."""
+        return (self.total_cost + self.slip) / self.n if self.n else float("inf")
+
+    @property
     def profit(self):
-        return self.n * 1.0 - self.total_cost
+        return self.n * 1.0 - self.total_cost - self.slip
 
     @property
     def edge(self):
@@ -167,15 +209,16 @@ class Opportunity:
 
 
 def walk(ladder_a, ladder_b, coef_a, coef_b, cfg):
-    """Greedy two-ladder walk: add contract pairs while the marginal pair (prices plus
-    approximate marginal fees) costs <= 1 - min_edge. Returns fills per ladder."""
+    """Greedy two-ladder walk: add contract pairs while the marginal pair (prices, marginal
+    fees and the slippage allowance) costs <= 1 - min_edge. Both legs always get the SAME
+    number of contracts, never more than either book shows. Returns fills per ladder."""
     i = j = 0
     ra = ladder_a[0].qty if ladder_a else 0
     rb = ladder_b[0].qty if ladder_b else 0
     fills_a, fills_b, n, spend = [], [], 0, 0.0
     while i < len(ladder_a) and j < len(ladder_b) and n < cfg.max_contracts:
         pa, pb = ladder_a[i].price, ladder_b[j].price
-        unit = pa + pb + coef_a * pa * (1 - pa) + coef_b * pb * (1 - pb)
+        unit = pa + pb + coef_a * pa * (1 - pa) + coef_b * pb * (1 - pb) + cfg.slippage
         if unit > 1 - cfg.min_edge:
             break
         q = int(min(ra, rb, cfg.max_contracts - n, (cfg.max_cost - spend) // max(unit, 1e-9)))
@@ -196,18 +239,21 @@ def walk(ladder_a, ladder_b, coef_a, coef_b, cfg):
 
 def price_pair(pair_label, inst_a, ladder_a, inst_b, ladder_b, cfg, now=None):
     """Best arb buying inst_a (pays on A) and inst_b (pays on B) on different venues."""
-    coef = lambda v: KALSHI_TAKER if v == "kalshi" else pm_coef(cfg, now)
+    coef = lambda v: cfg.kalshi_taker if v == "kalshi" else pm_coef(cfg, now)
     n, fa, fb = walk(ladder_a, ladder_b, coef(inst_a.venue), coef(inst_b.venue), cfg)
     if n <= 0:
         return None
     def fee(inst, fills):
         if inst.venue == "kalshi":
-            return math.ceil(sum(KALSHI_TAKER * q * p * (1 - p) for p, q in fills) * 100 - 1e-9) / 100
+            return math.ceil(sum(cfg.kalshi_taker * q * p * (1 - p) for p, q in fills) * 100 - 1e-9) / 100
         return math.ceil(sum(pm_coef(cfg, now) * q * p * (1 - p) for p, q in fills) * 100 - 1e-9) / 100
     opp = Opportunity(pair_label, inst_a, inst_b, n, max(p for p, _ in fa), max(p for p, _ in fb),
                       sum(p * q for p, q in fa), sum(p * q for p, q in fb), fee(inst_a, fa), fee(inst_b, fb),
                       sum(l.qty for l in ladder_a if l.price <= max(p for p, _ in fa)),
-                      sum(l.qty for l in ladder_b if l.price <= max(p for p, _ in fb)))
+                      sum(l.qty for l in ladder_b if l.price <= max(p for p, _ in fb)),
+                      slip=n * cfg.slippage)
+    if opp.net_cost_per_pair >= 1.0:
+        return None
     if opp.edge < cfg.min_edge or opp.profit < cfg.min_profit:
         return None
     if opp.edge > cfg.max_plausible_edge:
@@ -342,6 +388,8 @@ class Pair:
     instruments: list = field(default_factory=list)   # Instrument objects
     closes: datetime = None
     note: str = ""
+    status: str = "verified"        # "verified" may trade live; "review" is paper only
+    checks: list = field(default_factory=list)   # (name, ok, detail) from the matcher
 
 
 def _ts(s):
@@ -378,208 +426,88 @@ def crypto_pairs(pm, ksess, now=None):
     return out
 
 
-def _tokens(s):
-    return set(re.sub(r"[^a-z0-9 ]", " ", (s or "").lower()).split())
+def _series_tags(ksess, series, cache={}):
+    if series not in cache:
+        try:
+            cache[series] = (kalshi_get(ksess, f"/series/{series}").get("series") or {}).get("tags") or []
+        except Exception:  # noqa: BLE001
+            cache[series] = []
+    return cache[series]
 
 
-# words that appear in many clubs' names and say nothing about WHICH club it is
-GENERIC = set("fc cf sc cd ac us bc sk ks fk rcd ud ca de la el club calcio sportivo sporting real atletico athletic "
-              "city town united st state the university univ of and afc fsv sv vfl vfb tsv ssc as rc cs sd ef if "
-              "kf nk hk bk gd cr ec se sa san santa sao saint".split())
+def _kalshi_games(ksess, league, cache):
+    """Open Kalshi games for one mapped league, normalized. Cached for 10 minutes."""
+    hit = cache.get(league)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    games = []
+    for series in matcher.LEAGUES[league][2]:
+        d = kalshi_get(ksess, "/events", {"series_ticker": series, "status": "open", "with_nested_markets": "true", "limit": 200})
+        for e in d.get("events", []):
+            e.setdefault("series_ticker", series)
+            g = matcher.kalshi_game(e, _series_tags(ksess, series))
+            if g:
+                games.append(g)
+    cache[league] = (time.time(), games)
+    return games
 
 
-def distinct(text):
-    return {t for t in _tokens(text) if t not in GENERIC and len(t) > 1}
-
-
-def team_score(label, team):
-    lt = _tokens(label)
-    name_t = distinct(team.get("name")) | distinct(team.get("safeName")) | distinct(team.get("alias"))
-    score = len(distinct(label) & name_t)
-    nick = (team.get("name") or "").split()[-1].lower() if team.get("name") else ""
-    if score:                                       # "Los Angeles L": a lone letter only counts once the city matched
-        for t in lt:
-            if len(t) == 1 and nick.startswith(t):
-                score += 1
-    ab = (team.get("abbreviation") or "").lower()
-    if len(ab) >= 3 and ab in lt:
-        score += 2
-    return score
-
-
-def match_teams(kalshi_markets, pm_sides):
-    """Map each Kalshi market (by yes_sub_title) to 'A' (PM long team) or 'B'. None if ambiguous."""
-    teams = {("A" if s.get("long") else "B"): (s.get("team") or {"name": s.get("description")}) for s in pm_sides}
-    if set(teams) != {"A", "B"}:
-        return None
-    out = {}
-    for km in kalshi_markets:
-        label = km.get("yes_sub_title") or km.get("title") or ""
-        sa, sb = team_score(label, teams["A"]), team_score(label, teams["B"])
-        if sa == sb or max(sa, sb) == 0:
-            return None
-        out[km["ticker"]] = "A" if sa > sb else "B"
-    return out if sorted(out.values()) == ["A", "B"] else None
-
-
-def sports_pairs(pm, ksess, cfg, now=None):
-    now = now or datetime.now(timezone.utc)
+def pm_sports_events(pm, cfg, now):
     lo = now - timedelta(hours=4) if cfg.include_live_games else now
-    evs = pm.events(active="true", closed="false", categories="sports", limit=200,
-                    startTimeMin=lo.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    startTimeMax=(now + timedelta(hours=36)).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    kcache, out = {}, []
-    for e in evs:
-        league = (e.get("slug") or "").split("-")[0]
-        if league not in cfg.leagues or league not in LEAGUE_SERIES:
+    out, seen = [], set()
+    for page in range(5):
+        evs = pm.events(active="true", closed="false", categories="sports", limit=200, offset=page * 200,
+                        startTimeMin=lo.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        startTimeMax=(now + timedelta(hours=36)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        fresh = [e for e in evs if e.get("slug") not in seen]
+        seen.update(e.get("slug") for e in fresh)
+        out += fresh
+        if len(evs) < 200 or not fresh:
+            break
+    return out
+
+
+def game_pairs(pm, ksess, cfg, now=None, cache={}):
+    """Match Polymarket US games to Kalshi games with the strict matcher.
+    Returns (pairs, audit). audit has one MatchResult per Polymarket game, including rejects."""
+    now = now or datetime.now(timezone.utc)
+    pairs, audit = [], []
+    for e in pm_sports_events(pm, cfg, now):
+        pg = matcher.pm_game(e)
+        if pg is None:
             continue
-        series = LEAGUE_SERIES[league]
-        if series not in kcache:
-            d = kalshi_get(ksess, "/events", {"series_ticker": series, "status": "open",
-                                              "with_nested_markets": "true", "limit": 200})
-            kcache[series] = d.get("events", [])
-        for pmk in e.get("markets", []):
-            if "winner" not in (pmk.get("sportsMarketType") or "") and "moneyline" not in (pmk.get("sportsMarketType") or ""):
-                continue
-            start = _ts(pmk.get("gameStartTime") or e.get("startTime"))
-            if start <= now and not cfg.include_live_games:
-                continue
-            gdate = start.astimezone(ET).strftime("%y%b%d").upper()
-            for kev in kcache[series]:
-                if gdate not in kev["event_ticker"]:
-                    continue
-                kms = [m for m in kev.get("markets", []) if m.get("status") in ("active", "open")]
-                if len(kms) != 2:
-                    continue
-                mp = match_teams(kms, pmk.get("marketSides", []))
-                if not mp:
-                    continue
-                inst = [Instrument("pm", pmk["slug"], "yes", "A"), Instrument("pm", pmk["slug"], "no", "B")]
-                for tk, who in mp.items():
-                    other = "B" if who == "A" else "A"
-                    inst += [Instrument("kalshi", tk, "yes", who), Instrument("kalshi", tk, "no", other)]
-                out.append(Pair(e.get("title") or pmk["slug"], "sports", inst, start,
-                                "game winner; check tie/postponement rules on both venues"))
-                break
-    return out
-
-
-_SKIP = ("EXACT", "SET", "MAP", "SPREAD", "TOTAL", "H2H", "TABLETENNIS", "GAMES", "TEAMVS", "WINNER", "LONGGAME", "SHORTGAME")
-
-
-def kalshi_game_series(ksess):
-    """All Kalshi sports series that are plain game/match winners (ticker ends in GAME or MATCH)."""
-    ser = kalshi_get(ksess, "/series", {"category": "Sports"}).get("series", [])
-    out = []
-    for x in ser:
-        t = x["ticker"].upper()
-        if t.startswith("KX") and (t.endswith("GAME") or t.endswith("MATCH")) and not any(k in t for k in _SKIP):
-            out.append(x["ticker"])
-    return out
-
-
-_FAMILIES = {
-    "tennis": ("ATP", "WTA", "ITF", "TENNIS", "CHALLENGER"),
-    "esports": ("VALORANT", "CS2", "CSGO", "LOL", "DOTA", "EBASKETBALL", "ESPORT", "OVERWATCH", "COD", "R6"),
-    "cricket": ("CRICKET", "IPL", "T20", "ODI", "BBL", "PSL"),
-}
-
-
-def sport_family(text):
-    """Coarse sport for a Kalshi ticker or a Polymarket slug/tag text: tennis, esports, cricket or other."""
-    t = re.sub(r"[^A-Z0-9]+", " ", (text or "").upper())
-    words = set(t.split())
-    for fam, keys in _FAMILIES.items():
-        if any(k in words or (len(k) > 3 and k in t) for k in keys):
-            return fam
-    return "other"
-
-
-def pm_family(pmk, e):
-    parts = [pmk.get("slug") or "", e.get("slug") or "", e.get("seriesSlug") or ""]
-    parts += [x.get("label") or "" for x in e.get("tags", []) if isinstance(x, dict)]
-    fams = {sport_family(x) for x in parts} - {"other"}
-    return fams.pop() if len(fams) == 1 else "other"
-
-
-def _title_teams_in(text, team):
-    return team_score(text, team) > 0
-
-
-def generic_game_pairs(pm, ksess, cfg, now=None, series_cache={}):
-    """Soccer (per-team Yes/No markets), tennis, esports, cricket and any other two-sided winner
-    market, matched to Kalshi events by date and BOTH team names appearing in the event."""
-    now = now or datetime.now(timezone.utc)
-    lo = now - timedelta(hours=4) if cfg.include_live_games else now
-    evs = pm.events(active="true", closed="false", categories="sports", limit=200,
-                    startTimeMin=lo.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    startTimeMax=(now + timedelta(hours=36)).strftime("%Y-%m-%dT%H:%M:%SZ"))
-    if "events" not in series_cache or time.time() - series_cache.get("t", 0) > 600:
-        ev = {}
-        for sr in kalshi_game_series(ksess):
-            try:
-                d = kalshi_get(ksess, "/events", {"series_ticker": sr, "status": "open", "with_nested_markets": "true", "limit": 200})
-            except Exception:  # noqa: BLE001
-                continue
-            for e in d.get("events", []):
-                ev[e["event_ticker"]] = e
-        series_cache.update(events=ev, t=time.time())
-    us = ("KXNBA", "KXNFL", "KXNHL", "KXMLB", "KXWNBA", "KXNCAAMB", "KXNCAAF", "KXNCAAWB", "KXNCAAMH", "KXNCAAWH")
-    kevs = [k for k in series_cache["events"].values() if not k["event_ticker"].upper().startswith(us)]
-    out, done = [], set()
-    for e in evs:
-        slug_league = (e.get("slug") or "").split("-")[0]
-        if slug_league in cfg.leagues and slug_league in LEAGUE_SERIES:
-            continue                       # US leagues handled by sports_pairs
-        for pmk in e.get("markets", []):
-            st = pmk.get("sportsMarketType") or ""
-            if "winner" not in st:         # "to advance" includes extra time/penalties: a different contract
-                continue
-            start = _ts(pmk.get("gameStartTime") or e.get("startTime"))
-            if start <= now and not cfg.include_live_games:
-                continue
-            days = {(start.astimezone(ET) + timedelta(days=d)).strftime("%y%b%d").upper() for d in (-1, 0, 1)}
-            sides = pmk.get("marketSides", [])
-            fam = pm_family(pmk, e)
-            two_sided = len(sides) == 2 and all(x.get("team") for x in sides) and sides[0].get("description") not in ("Yes", "No")
-            for kev in kevs:
-                if not any(d in kev["event_ticker"] for d in days):
-                    continue
-                kfam = sport_family(kev["event_ticker"].split("-")[0])
-                if kfam != fam:              # e.g. soccer "Barnet" vs a tennis player coded BAR
-                    continue
-                kms = [m for m in kev.get("markets", []) if m.get("status") in ("active", "open")]
-                inst = None
-                if two_sided:                        # tennis, esports, cricket, hockey: A/B teams
-                    ta, tb = sides[0]["team"], sides[1]["team"]
-                    if not (_title_teams_in(kev.get("title", ""), ta) and _title_teams_in(kev.get("title", ""), tb)):
-                        continue
-                    mp = match_teams([m for m in kms if "tie" not in (m.get("yes_sub_title") or "").lower()], sides)
-                    if not mp:
-                        continue
-                    inst = [Instrument("pm", pmk["slug"], "yes", "A"), Instrument("pm", pmk["slug"], "no", "B")]
-                    for tk, who in mp.items():
-                        other = "B" if who == "A" else "A"
-                        inst += [Instrument("kalshi", tk, "yes", who), Instrument("kalshi", tk, "no", other)]
-                else:                                # soccer: one Yes/No market per outcome ("Will X win")
-                    q = pmk.get("question") or ""
-                    team = (sides[0].get("team") if sides else None) or {}
-                    if not team or not _title_teams_in(kev.get("title", ""), team):
-                        continue
-                    cands = [m for m in kms if team_score(m.get("yes_sub_title") or "", team) > 0
-                             and "tie" not in (m.get("yes_sub_title") or "").lower()]
-                    if len(cands) != 1:
-                        continue
-                    inst = [Instrument("pm", pmk["slug"], "yes", "A"), Instrument("pm", pmk["slug"], "no", "B"),
-                            Instrument("kalshi", cands[0]["ticker"], "yes", "A"), Instrument("kalshi", cands[0]["ticker"], "no", "B")]
-                key = (pmk["slug"], inst[2].market)
-                if key in done:
-                    continue
-                done.add(key)
-                out.append(Pair(f"{e.get('title') or pmk['slug']} [{(sides[0].get('description') if sides else '')}]", "sports", inst, start,
-                                "check settlement rules: regulation time vs extra time, retirement, postponement"))
-                break
-    return out
+        if pg.start <= now and not cfg.include_live_games:
+            continue
+        if pg.league is None:
+            audit.append(matcher.MatchResult("rejected", [matcher.Check(
+                "sport", False, f"unknown sport/league for polymarket '{(e.get('slug') or '').split('-')[0]}'; unknown never matches")],
+                pm_id=pg.id))
+            continue
+        if cfg.leagues and pg.league not in cfg.leagues:
+            continue
+        try:
+            kgs = _kalshi_games(ksess, pg.league, cache)
+        except Exception as ex:  # noqa: BLE001
+            audit.append(matcher.MatchResult("rejected", [matcher.Check("kalshi", False, f"{type(ex).__name__} loading league")], pm_id=pg.id))
+            continue
+        results = [matcher.match_game(kg, pg, cfg.start_tolerance_hours) for kg in kgs]
+        good = [r for r in results if r.status != "rejected"]
+        if len(good) > 1:
+            audit.append(matcher.MatchResult("rejected", [matcher.Check(
+                "unique", False, "more than one Kalshi game matches: " + ", ".join(r.kalshi_id for r in good))], pm_id=pg.id))
+            continue
+        if not good:
+            best = max(results, key=lambda r: len(r.checks), default=None)
+            audit.append(best if best and len(best.checks) > 2 else matcher.MatchResult(
+                "rejected", [matcher.Check("counterpart", False, f"no Kalshi game for these teams in {pg.league}")], pm_id=pg.id))
+            continue
+        r = good[0]
+        audit.append(r)
+        for mt in r.pairs:
+            pairs.append(Pair(mt.label, "sports", [Instrument(l.venue, l.market, l.side, l.pays_on) for l in mt.legs],
+                              pg.start, r.checks[-2].detail if len(r.checks) > 1 else "", r.status,
+                              [(c.name, c.ok, c.detail) for c in r.checks]))
+    return pairs, audit
 
 
 # ------------------------------------------------------------------ event candidates (review only)
@@ -637,17 +565,16 @@ def event_candidates(pm, ksess, cfg, log=print):
 
 
 def price_event_candidate(pm, ksess, slug, ticker, cfg):
+    """Cheapest way to hold both sides, per pair, after fees. Review only: never traded."""
     pb = pm_asks(pm.book(slug)); kb = kalshi_book(ksess, ticker)
+    fee = {"pm": pm_coef(cfg), "kalshi": cfg.kalshi_taker}
     best = None
-    for (va, la), (vb, lb) in ((("pm yes", pb["yes"]), ("kalshi no", kb["no"])), (("kalshi yes", kb["yes"]), ("pm no", pb["no"]))):
+    for (va, la), (vb, lb) in ((("pm", pb["yes"]), ("kalshi", kb["no"])), (("kalshi", kb["yes"]), ("pm", pb["no"]))):
         if la and lb:
-            c = la[0].price + lb[0].price
-            f = PM_TAKER * (1 - PM_REBATE) * la[0].price * (1 - la[0].price) * (1 if va.startswith("pm") else 0) \
-                + KALSHI_TAKER * lb[0].price * (1 - lb[0].price) * (1 if vb.startswith("kalshi") else 0) \
-                + (PM_TAKER * (1 - PM_REBATE) * lb[0].price * (1 - lb[0].price) if vb.startswith("pm") else 0) \
-                + (KALSHI_TAKER * la[0].price * (1 - la[0].price) if va.startswith("kalshi") else 0)
-            if best is None or c + f < best[0]:
-                best = (c + f, f"{va} {la[0].price:.2f} ({la[0].qty:.0f}) + {vb} {lb[0].price:.2f} ({lb[0].qty:.0f})")
+            pa, pb_ = la[0].price, lb[0].price
+            total = pa + pb_ + fee[va] * pa * (1 - pa) + fee[vb] * pb_ * (1 - pb_)
+            if best is None or total < best[0]:
+                best = (total, f"{va} yes {pa:.2f} ({la[0].qty:.0f}) + {vb} no {pb_:.2f} ({lb[0].qty:.0f})")
     return best
 
 
@@ -659,20 +586,66 @@ CREATE TABLE IF NOT EXISTS opps (
   b_venue TEXT, b_market TEXT, b_side TEXT, b_limit REAL,
   n INTEGER, total_cost REAL, profit REAL, edge REAL, depth_a REAL, depth_b REAL,
   persisted_1s INTEGER, status TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS candidates (
+  id INTEGER PRIMARY KEY, ts REAL, run TEXT, pm_id TEXT, kalshi_id TEXT, status TEXT, reason TEXT, checks TEXT);
 """
+_NEW_COLUMNS = ("match_status TEXT", "realized REAL", "closes REAL")
+_IOC = {"kalshi": "immediate_or_cancel", "pm": "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL"}
+
+
+def open_db(db):
+    os.makedirs(os.path.dirname(db) or ".", exist_ok=True)
+    con = sqlite3.connect(db)
+    con.executescript(SCHEMA)
+    for col in _NEW_COLUMNS:
+        try:
+            con.execute(f"ALTER TABLE opps ADD COLUMN {col}")
+        except sqlite3.OperationalError:
+            pass                                   # already there
+    return con
 
 
 class ArbBot:
-    def __init__(self, cfg: ArbConfig, db="data/arb.sqlite", kalshi=None, pm=None):
-        os.makedirs(os.path.dirname(db) or ".", exist_ok=True)
-        self.cfg, self.db = cfg, sqlite3.connect(db)
-        self.db.executescript(SCHEMA)
+    def __init__(self, cfg: ArbConfig, db="data/arb.sqlite", kalshi=None, pm=None, audit=False):
+        if cfg.live and not live_enabled():
+            raise RuntimeError(f"Live trading needs both --live and {LIVE_ENV}=yes in the environment. Staying out.")
+        self.cfg, self.db = cfg, open_db(db)
         self.pm = pm or PolyClient()
         self.ks = requests.Session()
         self.kalshi = kalshi
         self.mode = "live" if cfg.live else "paper"
-        self._seen, self._last_scan = {}, {}
+        self.audit = audit
+        self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        self._seen, self._last_scan, self._audited = {}, {}, set()
 
+    # ---- safety state
+    def killed(self):
+        return os.path.exists(self.cfg.kill_file) or os.environ.get(KILL_ENV, "").strip().lower() in ("1", "yes", "true")
+
+    def trip_kill(self, reason, log=print):
+        os.makedirs(os.path.dirname(self.cfg.kill_file) or ".", exist_ok=True)
+        with open(self.cfg.kill_file, "w") as fh:
+            fh.write(f"{datetime.now(timezone.utc).isoformat()} {reason}\n")
+        log(f"[KILL] {reason}. No more orders until {self.cfg.kill_file} is deleted.")
+
+    def _day_start(self):
+        return datetime.now(ET).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+    def spent_today(self):
+        return self.db.execute("SELECT COALESCE(SUM(total_cost),0) FROM opps WHERE mode=? AND ts>=? AND status IN ('filled','paper')",
+                               (self.mode, self._day_start())).fetchone()[0]
+
+    def open_exposure(self):
+        """Dollars in filled (or stuck) trades whose game has not finished yet."""
+        return self.db.execute("SELECT COALESCE(SUM(total_cost),0) FROM opps WHERE mode=? AND status IN ('filled','unwind_failed') "
+                               "AND (closes IS NULL OR closes > ?)", (self.mode, time.time() - 6 * 3600)).fetchone()[0]
+
+    def loss_today(self):
+        """Realized loss today from unwinds, as a positive number."""
+        return -self.db.execute("SELECT COALESCE(SUM(realized),0) FROM opps WHERE mode=? AND ts>=? AND realized < 0",
+                                (self.mode, self._day_start())).fetchone()[0]
+
+    # ---- books and pricing
     def books(self, pair):
         b = {}
         for inst in pair.instruments:
@@ -692,27 +665,40 @@ class ArbBot:
                     best = opp
         return best
 
-    def spent_today(self):
-        start = datetime.now(ET).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        return self.db.execute("SELECT COALESCE(SUM(total_cost),0) FROM opps WHERE mode=? AND ts>=? AND status IN ('filled','paper')",
-                               (self.mode, start)).fetchone()[0]
-
-    def record(self, pair, opp, persisted, status, detail=""):
+    def record(self, pair, opp, persisted, status, detail="", realized=None):
         self.db.execute("INSERT INTO opps (ts,mode,pair,kind,a_venue,a_market,a_side,a_limit,b_venue,b_market,b_side,b_limit,"
-                        "n,total_cost,profit,edge,depth_a,depth_b,persisted_1s,status,detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "n,total_cost,profit,edge,depth_a,depth_b,persisted_1s,status,detail,match_status,realized,closes) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (time.time(), self.mode, pair.label, pair.kind, opp.leg_a.venue, opp.leg_a.market, opp.leg_a.side,
                          opp.limit_a, opp.leg_b.venue, opp.leg_b.market, opp.leg_b.side, opp.limit_b, opp.n,
-                         opp.total_cost, opp.profit, opp.edge, opp.depth_a, opp.depth_b, persisted, status, detail))
+                         opp.total_cost, opp.profit, opp.edge, opp.depth_a, opp.depth_b, persisted, status, detail,
+                         pair.status, realized, pair.closes.timestamp() if pair.closes else None))
         self.db.commit()
 
+    def log_audit(self, audit, log=print):
+        """Store every candidate with the reason it passed or failed (once per run per outcome)."""
+        import json
+        for r in audit:
+            key = (r.pm_id, r.kalshi_id, r.status, r.reason)
+            if key in self._audited:
+                continue
+            self._audited.add(key)
+            self.db.execute("INSERT INTO candidates (ts,run,pm_id,kalshi_id,status,reason,checks) VALUES (?,?,?,?,?,?,?)",
+                            (time.time(), self.run_id, r.pm_id, r.kalshi_id, r.status, r.reason,
+                             json.dumps([[c.name, c.ok, c.detail] for c in r.checks])))
+            if self.audit:
+                log(f"[candidate] {r.status:8} pm {r.pm_id} | kalshi {r.kalshi_id or '-'} | {r.reason}")
+        self.db.commit()
+
+    # ---- orders (live only)
     def _place(self, inst, n, price, action="buy", tif=None):
+        if self.killed():
+            return 0.0
         if inst.venue == "kalshi":
-            got, _ = kalshi_order(self.kalshi, inst.market, action, inst.side, n, price,
-                                  tif or "fill_or_kill")
-            return got
-        code, resp = self.pm.order(inst.market, inst.side, action, n, price,
-                                   tif or "TIME_IN_FORCE_FILL_OR_KILL")
-        return self.pm.filled_qty(resp) if code == 200 else 0.0
+            got, _ = kalshi_order(self.kalshi, inst.market, action, inst.side, n, price, tif or "fill_or_kill")
+            return float(got)
+        code, resp = self.pm.order(inst.market, inst.side, action, n, price, tif or "TIME_IN_FORCE_FILL_OR_KILL")
+        return float(self.pm.filled_qty(resp)) if code == 200 else 0.0
 
     def funds_ok(self, opp):
         need = {"kalshi": 0.0, "pm": 0.0}
@@ -723,30 +709,54 @@ class ArbBot:
         p = float(b[0].get("buyingPower") or 0)
         return k >= need["kalshi"] and p >= need["pm"], f"kalshi ${k:.2f} (need {need['kalshi']:.2f}), polymarket ${p:.2f} (need {need['pm']:.2f})"
 
-    def execute(self, pair, opp):
+    def unwind(self, leg, qty, entry_px):
+        """Sell back `qty` contracts of a filled leg. Each try is an IOC at a lower price; the
+        venue's reported fill count is what counts. Returns (sold, proceeds at the limit prices)."""
+        sold, proceeds = 0.0, 0.0
+        for i in range(self.cfg.unwind_attempts):
+            px = max(0.01, round(entry_px - self.cfg.unwind_step * (i + 1), 2))
+            got = min(self._place(leg, int(qty - sold), px, action="sell", tif=_IOC[leg.venue]), qty - sold)
+            sold += got
+            proceeds += got * px
+            if sold >= qty:
+                break
+            time.sleep(0.2)
+        return sold, proceeds
+
+    def _unwound(self, leg, qty, entry_px, why, log):
+        sold, proceeds = self.unwind(leg, qty, entry_px)
+        realized = proceeds - sold * entry_px                 # negative: the cost of getting out
+        if sold < qty:
+            left = qty - sold
+            self.trip_kill(f"unwind not verified: {left:g} contracts of {leg.venue} {leg.market} {leg.side.upper()} still open", log)
+            return "unwind_failed", f"{why}; sold back {sold:g}/{qty:g}; {left:g} STILL OPEN, close by hand", realized
+        return "unwound", f"{why}; sold back {sold:g}/{qty:g} (verified by fill count), cost ${-realized:.2f}", realized
+
+    def execute(self, pair, opp, log=print):
+        """Returns (status, detail, realized P&L from any unwind)."""
         ok, why = self.funds_ok(opp)
         if not ok:
-            return "no_funds", why
+            return "no_funds", why, 0.0
         # thinner leg first: it is the one most likely to vanish
         legs = sorted([(opp.leg_a, opp.limit_a, opp.depth_a), (opp.leg_b, opp.limit_b, opp.depth_b)], key=lambda x: x[2])
         (l1, p1, _), (l2, p2, _) = legs
         f1 = self._place(l1, opp.n, p1)
         if f1 < opp.n:
-            return "leg1_not_filled", f"{l1.venue} filled {f1}/{opp.n}"
+            if f1 > 0:                                        # a fill-or-kill should never part-fill; do not keep it
+                return self._unwound(l1, f1, p1, f"leg1 part-filled {f1:g}/{opp.n}", log)
+            return "leg1_not_filled", f"{l1.venue} filled 0/{opp.n}", 0.0
+        deadline = time.time() + self.cfg.leg_timeout_s
         f2 = self._place(l2, opp.n, p2)
+        retry = round(p2 + self.cfg.max_unwind_loss, 2)
+        retried = False
+        while f2 < opp.n and time.time() < deadline and p1 + retry <= 1 + self.cfg.max_unwind_loss and not self.killed():
+            retried = True
+            f2 += self._place(l2, int(opp.n - f2), retry, tif=_IOC[l2.venue])
+            if f2 < opp.n:
+                time.sleep(0.3)
         if f2 >= opp.n:
-            return "filled", ""
-        retry = round(p2 + self.cfg.max_unwind_loss + 0.01, 2)
-        if p1 + retry <= 1 + self.cfg.max_unwind_loss:
-            f2 += self._place(l2, opp.n - f2, retry, tif="immediate_or_cancel" if l2.venue == "kalshi"
-                              else "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL")
-            if f2 >= opp.n:
-                return "filled", f"leg2 retried at {retry}"
-        rest = opp.n - f2
-        unwind_px = max(0.01, round(p1 - 0.05, 2))
-        self._place(l1, rest, unwind_px, action="sell",
-                    tif="immediate_or_cancel" if l1.venue == "kalshi" else "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL")
-        return "unwound", f"leg2 filled {f2}/{opp.n}; sold back {rest} of leg1 at >= {unwind_px}"
+            return "filled", (f"leg2 retried at {retry}" if retried else ""), 0.0
+        return self._unwound(l1, opp.n - f2, p1, f"leg2 filled {f2:g}/{opp.n} within {self.cfg.leg_timeout_s:g}s", log)
 
     def scan_once(self, pairs, log=print):
         found = 0
@@ -770,51 +780,71 @@ class ArbBot:
             if opp.suspect:       # edge too big to be real: almost certainly two different contracts
                 if time.time() - self._seen.get(("suspect",) + key, 0) > 600:
                     self._seen[("suspect",) + key] = time.time()
+                    self.record(pair, opp, 0, "suspect", "edge too large to be a real arb")
                     log(f"[suspect] {pair.label}: {opp.edge * 100:.0f}c/pair is not plausible; likely a mismatched pair "
                         f"({opp.leg_a.venue} {opp.leg_a.market} / {opp.leg_b.venue} {opp.leg_b.market}); skipped")
                 continue
-            found += 1
             if time.time() - self._seen.get(key, 0) < 30:
                 continue          # same opportunity: record once per 30 s
             self._seen[key] = time.time()
+            msg = (f"{pair.label}: buy {opp.leg_a.venue} {opp.leg_a.side.upper()} @{opp.limit_a:.3f} + "
+                   f"{opp.leg_b.venue} {opp.leg_b.side.upper()} @{opp.limit_b:.3f} x{opp.n} -> cost ${opp.total_cost:.2f}, "
+                   f"net {opp.net_cost_per_pair * 100:.1f}c/pair after fees and slippage, profit ${opp.profit:.2f}")
+            if pair.status != "verified":     # the matcher could not fully verify this pair: never trade it
+                why = "; ".join(f"{n}: {d}" for n, ok, d in pair.checks if ok is None)
+                self.record(pair, opp, 0, "needs_review", why)
+                log(f"[needs-review] {msg} | not traded: {why}")
+                continue
+            found += 1
             time.sleep(1.0)
             try:
                 again = self.best(pair, self.books(pair))
             except Exception:  # noqa: BLE001
                 again = None
             persisted = int(again is not None)
-            msg = (f"[{self.mode}] {pair.label}: buy {opp.leg_a.venue} {opp.leg_a.side.upper()} @{opp.limit_a:.3f} + "
-                   f"{opp.leg_b.venue} {opp.leg_b.side.upper()} @{opp.limit_b:.3f} x{opp.n} -> cost ${opp.total_cost:.2f}, "
-                   f"locked profit ${opp.profit:.2f} ({opp.edge * 100:.1f}c/pair), still there 1s later: {bool(persisted)}")
+            msg = f"[{self.mode}] {msg}, still there 1s later: {bool(persisted)}"
             if not self.cfg.live:
                 self.record(pair, opp, persisted, "paper"); log(msg); continue
+            if self.killed():
+                self.record(pair, opp, persisted, "killed"); log(msg + " -> kill switch is on"); return found
             if not again:
                 self.record(pair, opp, 0, "gone"); log(msg + " -> skipped, gone"); continue
+            if self.loss_today() >= self.cfg.daily_loss_limit:
+                self.record(pair, again, 1, "loss_limit"); log(msg + f" -> daily loss limit ${self.cfg.daily_loss_limit:.2f} reached"); continue
             if self.spent_today() + again.total_cost > self.cfg.daily_cost_cap:
                 self.record(pair, again, 1, "cap"); log(msg + " -> daily cap"); continue
-            status, detail = self.execute(pair, again)
-            self.record(pair, again, 1, status, detail)
+            if self.open_exposure() + again.total_cost > self.cfg.max_open_exposure:
+                self.record(pair, again, 1, "exposure_cap"); log(msg + " -> open exposure cap"); continue
+            status, detail, realized = self.execute(pair, again, log)
+            self.record(pair, again, 1, status, detail, realized)
             log(msg + f" -> {status} {detail}")
         return found
 
     def run(self, minutes=None, log=print):
         end = time.time() + minutes * 60 if minutes else float("inf")
         pairs, refreshed = [], 0
-        log(f"[start] mode={self.mode} sports={self.cfg.sports} events(review)={self.cfg.events} crypto={self.cfg.crypto} min_edge={self.cfg.min_edge}")
+        log(f"[start] mode={self.mode} sports={self.cfg.sports} events(review)={self.cfg.events} crypto={self.cfg.crypto} "
+            f"min_edge={self.cfg.min_edge} slippage={self.cfg.slippage}")
         last_events = 0
         while time.time() < end:
+            if self.killed():
+                log(f"[KILL] kill switch is on ({self.cfg.kill_file} or {KILL_ENV}); stopping.")
+                break
             if time.time() - refreshed > 60:
                 pairs = []
                 try:
                     if self.cfg.crypto:
                         pairs += crypto_pairs(self.pm, self.ks)
                     if self.cfg.sports:
-                        pairs += sports_pairs(self.pm, self.ks, self.cfg)
-                        pairs += generic_game_pairs(self.pm, self.ks, self.cfg)
+                        gp, audit = game_pairs(self.pm, self.ks, self.cfg)
+                        pairs += gp
+                        self.log_audit(audit, log)
                 except Exception as e:  # noqa: BLE001
                     log(f"[match] {type(e).__name__}: {str(e)[:150]}")
                 refreshed = time.time()
-                log(f"[match] {len(pairs)} matched markets: " + ", ".join(p.label for p in pairs[:12]))
+                ver = sum(p.status == "verified" for p in pairs)
+                log(f"[match] {len(pairs)} matched markets ({ver} verified, {len(pairs) - ver} review-only): "
+                    + ", ".join(p.label for p in pairs[:8]))
             if self.cfg.events and time.time() - last_events > 900:
                 last_events = time.time()
                 try:
@@ -829,12 +859,47 @@ class ArbBot:
 
 
 def report(db="data/arb.sqlite"):
-    con = sqlite3.connect(db)
+    con = open_db(db)
     for mode in ("paper", "live"):
         rows = con.execute("SELECT kind, COUNT(*), SUM(profit), AVG(edge), SUM(persisted_1s), SUM(total_cost) FROM opps "
-                           "WHERE mode=? GROUP BY kind", (mode,)).fetchall()
+                           "WHERE mode=? AND status NOT IN ('suspect','needs_review') GROUP BY kind", (mode,)).fetchall()
         for kind, n, prof, edge, pers, cost in rows:
             print(f"{mode:5} {kind:7} {n:>4} opportunities | locked profit ${prof or 0:.2f} on ${cost or 0:.2f} | "
                   f"avg edge {100 * (edge or 0):.1f}c/pair | still there after 1s: {pers or 0}/{n}")
         for st, n in con.execute("SELECT status, COUNT(*) FROM opps WHERE mode=? GROUP BY status", (mode,)):
             print(f"      status {st}: {n}")
+
+
+def paper_report(db="data/arb.sqlite", out=print):
+    """Forward-test summary: candidates by outcome, why rejects were rejected, verified locks,
+    and estimated P&L after fees and slippage. Returns the numbers as a dict."""
+    import json
+    con = open_db(db)
+    latest = {}
+    for pm_id, k_id, status, reason, checks in con.execute(
+            "SELECT pm_id, kalshi_id, status, reason, checks FROM candidates ORDER BY ts"):
+        latest[pm_id] = (status, reason, checks)
+    by_status, by_check = {}, {}
+    for status, reason, checks in latest.values():
+        by_status[status] = by_status.get(status, 0) + 1
+        if status == "rejected":
+            first = next((c[0] for c in json.loads(checks) if c[1] is False), "other")
+            by_check[first] = by_check.get(first, 0) + 1
+    q = lambda sql: con.execute(sql).fetchone()
+    n_lock, n_held, cost, pnl = q("SELECT COUNT(*), COALESCE(SUM(persisted_1s),0), COALESCE(SUM(CASE WHEN persisted_1s=1 THEN total_cost END),0), "
+                                  "COALESCE(SUM(CASE WHEN persisted_1s=1 THEN profit END),0) FROM opps "
+                                  "WHERE mode='paper' AND status='paper' AND match_status='verified'")
+    n_review = q("SELECT COUNT(*) FROM opps WHERE status='needs_review'")[0]
+    n_suspect = q("SELECT COUNT(*) FROM opps WHERE status='suspect'")[0]
+    out("Paper forward test")
+    out(f"  games checked: {len(latest)} | matched and verified: {by_status.get('verified', 0)} | "
+        f"needs review: {by_status.get('review', 0)} | rejected: {by_status.get('rejected', 0)}")
+    for name, n in sorted(by_check.items(), key=lambda x: -x[1]):
+        out(f"    rejected at '{name}': {n}")
+    out(f"  verified locks seen: {n_lock} (still there 1s later: {n_held})")
+    out(f"  estimated P&L on locks that held, after fees and slippage: ${pnl:.2f} on ${cost:.2f} staked")
+    out(f"  priced but not counted: {n_review} needs-review, {n_suspect} suspect (edge too large to be real)")
+    out("  A verified lock means the matcher checked sport, league, start time, both teams and that both")
+    out("  venues' settlement terms make the two legs complementary. Paper fills are not guaranteed fills.")
+    return {"games": len(latest), "by_status": by_status, "rejected_by_check": by_check, "verified_locks": n_lock,
+            "locks_held": n_held, "est_pnl": pnl, "staked": cost, "needs_review": n_review, "suspect": n_suspect}
