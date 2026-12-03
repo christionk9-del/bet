@@ -222,5 +222,7 @@ def test_terms_parser_reads_both_venues():
     k = M.parse_terms(" ".join(K_SOCCER), "soccer"); p = M.parse_terms(PM_SOCCER, "soccer")
     assert k == p == M.Terms("regulation", "separate_market", 48, "fair_price", "not_stated")
     assert M.parse_terms(PM_BASKET, "basketball").resched_hours == 48
+    nhl = "Overtime and any shootout are included if played. Rescheduled not within 48 hours: last fair market price."
+    assert M.parse_terms(nhl, "hockey") == M.Terms("full_game", "not_stated", 48, "fair_price", "not_stated")
     t = M.parse_terms("If a player retires, the market will settle to the official winner. Rescheduled not within two weeks.", "tennis")
     assert t.retirement == "official_winner" and t.resched_hours == 336

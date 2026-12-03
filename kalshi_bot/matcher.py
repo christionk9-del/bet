@@ -265,7 +265,7 @@ def parse_terms(text, sport):
         return Terms()
     if "90 minutes" in t or "does not include extra time" in t or "regulation time" in t:
         scope = "regulation"
-    elif "overtime is included" in t or "including overtime" in t:
+    elif re.search(r"overtime (and any shootout )?(is|are) included", t) or "including overtime" in t:
         scope = "full_game"
     elif sport in ("basketball", "hockey", "baseball", "football") and "official final result" in t:
         scope = "full_game"
