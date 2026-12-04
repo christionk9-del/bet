@@ -144,6 +144,43 @@ the kill switch and tells you which contracts are still open so you can close th
 
 Start with the smallest sizes. Raise limits only after many live fills match the paper results.
 
+## High-EV auto bets (25%+ EV)
+
+```bash
+python3 -m kalshi_bot ev-trade                # one paper pass: logs what it would bet
+python3 -m kalshi_bot ev-trade --every 60     # repeat every hour
+python3 -m kalshi_bot ev-trade --live         # real orders (needs ARB_ENABLE_LIVE=yes)
+```
+
+Separate from the arb bot. It buys a single Kalshi side (game winner, spread or total) when all of
+these pass:
+
+1. **Fair probability** from Pinnacle's odds with the bookmaker margin removed
+   ([The Odds API](https://the-odds-api.com), `ODDS_API_KEY`). Games that have started are skipped.
+2. **EV at least 25%**, using the same formula as the Grok Thorp prompt: cost = price + Kalshi fee,
+   payout = 1 / cost, EV = fair x payout - 1. Re-checked against the live order book and the
+   rounded fee right before the order.
+3. **EV above 60% is skipped as "suspect"**: that big a gap is almost always a stale line or a
+   wrong match, not free money.
+4. **Grok's check:** Grok gets the bet with its Thorp instructions and must answer BET (BET
+   SMALLER halves the stake). Live bets need `XAI_API_KEY` unless you set `ARB_EV_REQUIRE_GROK=no`.
+5. **Size:** 1/3 Kelly, capped at 5% of your Kalshi balance, **$1 per bet** (`ARB_EV_MAX_STAKE`),
+   **$5 per day** (`ARB_EV_DAILY_CAP`), and it stops for the day after **$5 of losses**
+   (`ARB_EV_DAILY_LOSS_LIMIT`). One bet per market. The kill switch stops it too.
+
+EV bets are not arbs: each one can lose. They show in the same trade log, marked as EV bets, with
+P&L once the game settles. Odds API free tier: 500 credits a month, about 3 per sport per pass.
+
+## Share it
+
+Send people the link **https://github.com/christionk9-del/bet**. They:
+
+1. Clone it and run `python3 -m kalshi_bot setup` (their own keys stay on their computer), or
+2. Open the folder in [Claude Code](https://claude.com/claude-code) and say "set up the arb bot":
+   the `arb-bot` skill in `.claude/skills/` walks them through setup, paper runs, live mode and
+   the EV bettor without ever asking for keys in the chat.
+3. For phone scans, they fork the repo and use the GitHub app button on their fork.
+
 ## Environment variables
 
 | Variable | Needed for | Meaning |
@@ -156,7 +193,9 @@ Start with the smallest sizes. Raise limits only after many live fills match the
 | `ARB_LEAGUES` | optional | Leagues to scan, comma-separated. Default `nfl,ncaaf,nba,ncaamb` |
 | `ARB_MIN_EDGE`, `ARB_SLIPPAGE`, `ARB_START_TOLERANCE_HOURS` | optional | Pricing and matching thresholds |
 | `ARB_KALSHI_TAKER`, `ARB_PM_TAKER`, `ARB_PM_REBATE_FRAC` | optional | Fee schedule |
-| `ODDS_API_KEY` | optional | Sportsbook arb scanner (`oddsapi-arbs`) |
+| `ODDS_API_KEY` | EV bets | Sharp odds for `ev-trade` and the sportsbook arb scanner (`oddsapi-arbs`) |
+| `XAI_API_KEY`, `GROK_MODEL` | live EV bets | Grok's BET/PASS check before every EV bet |
+| `ARB_EV_MIN`, `ARB_EV_MAX_STAKE`, `ARB_EV_DAILY_CAP`, `ARB_EV_DAILY_LOSS_LIMIT`, `ARB_EV_REQUIRE_GROK` | optional | EV bet threshold and limits (0.25, $1, $5, $5, yes) |
 
 ## Fees
 
@@ -207,11 +246,13 @@ a `TEAM_ALIASES` table. Then run a paper scan and read the `[candidate]` lines b
 | `kalshi_bot/oddsapi_arbs.py` | Separate sportsbook arb scanner on The Odds API |
 | `tests/` | `test_matcher.py` (matching regressions), `test_safety.py` (live safety), `test_arb.py` (fees, pricing) |
 | `scripts/hourly_scan.py` | Scheduled paper scan that writes `scans/latest.md` and the trade log |
+| `kalshi_bot/ev_trader.py` | High-EV auto bettor: sharp-odds EV, Grok check, Kelly sizing, limits |
 | `kalshi_bot/trade_log.py` | Trade log with P&L: `scans/trades.csv`, `scans/trades.md` |
 | `docs/RESEARCH.md` | Earlier research in this repo: backtests, EV finder, up/down and combo studies |
 | `.claude/skills/thorp-bot/` | Kelly / expected-value bet-sizing helper |
 
 ## License
 
-All rights reserved (see [LICENSE](LICENSE)). The code is public to read, but you may not copy,
-change, share or use it without the owner's written permission. It comes with no warranty.
+Free for personal use (see [LICENSE](LICENSE)): you may run and change it for your own trading and
+share unchanged copies or the link. Selling it, or running it as a paid service or for other
+people's money, needs the owner's written permission. No warranty; not financial advice.
