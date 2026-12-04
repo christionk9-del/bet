@@ -65,7 +65,26 @@ def test_game_date_from_ticker():
     assert evf._local_date(T0) == date(2026, 1, 19)       # 00:30 UTC = previous evening ET
 
 
-def test_team_match_requires_unique_team():
+def test_same_cities_do_not_match_a_different_sport_or_date():
+    nba = evf.parse_odds_api(odds_api_payload(), "basketball_nba")
+    nhl = [evf.SharpLine("icehockey_nhl", "New York Rangers", "Chicago Blackhawks", T0, "h2h",
+                         "New York Rangers", None, 0.62),
+           evf.SharpLine("icehockey_nhl", "New York Rangers", "Chicago Blackhawks", T0, "h2h",
+                         "Chicago Blackhawks", None, 0.38)]
+    knicks = kalshi_events()[0]
+    # city names overlap the NHL game on the same night; sport must block it
+    bulls = {"event_ticker": "KXNBAGAME-26JAN19NYKCHI", "series_ticker": "KXNBAGAME",
+             "title": "New York vs Chicago Winner?", "markets": [
+                 {"ticker": "KXNBAGAME-26JAN19NYKCHI-CHI", "status": "active", "yes_sub_title": "Chicago",
+                  "title": "", "yes_ask": 50, "yes_bid": 48}]}
+    assert evf.match_market(bulls["markets"][0], bulls, nhl) is None
+    assert evf.team_match_in_title(bulls["title"], "New York Rangers")
+    assert evf.team_match_in_title(bulls["title"], "Chicago Blackhawks")
+    # same teams, next ticker date: not the same event
+    later = dict(knicks, event_ticker="KXNBAGAME-26JAN20NYKMIN")
+    assert evf.match_market(later["markets"][0], later, nba) is None
+    # the real NBA line on the ticker date still matches
+    assert evf.match_market(knicks["markets"][0], knicks, nba + nhl) is not None
     assert evf.team_match("New York", "Minnesota Timberwolves", "New York Knicks") == "away"
     assert evf.team_match("Los Angeles", "Los Angeles Lakers", "Los Angeles Clippers") is None
 

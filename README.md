@@ -216,9 +216,7 @@ update the `ARB_*` values before trusting any number this prints.
   venues can settle the same game differently (overtime, draws, retirements, postponements,
   voids). When a game is voided, each venue pays its own "fair price", and the two may not add up
   to $1.00. Read both markets' rules yourself before trading a league for the first time.
-- **NFL ties.** An NFL pair is only treated as complementary because both venues currently settle
-  a tie at $0.50 per side. The matcher checks that wording on every scan, and rejects the pair if
-  either venue's rule changes.
+- **NFL ties.** An NFL moneyline can finish tied. Even when both venues' current wording pays $0.50 a side, that is an unhedged residual, not a locked $1. The matcher flags it and leaves the pair in review, so it is never traded live. If either venue's tie wording is missing or different, the pair is rejected.
 - **Wrong matches.** The matcher is strict, and regression tests cover the mismatches found so
   far, but a new league, a renamed team or a changed API field can produce a pair it has not seen.
 - **Account limits.** Venues can limit, suspend or close accounts, cap order sizes, or delay

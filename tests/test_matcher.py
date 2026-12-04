@@ -106,7 +106,7 @@ def test_known_good_nba_pair_matches_and_is_complementary():
     pev = pm_moneyline("nba", ("Washington Wizards", "was"), ("Miami Heat", "mia"))
     r = run(kev, pev, ["Basketball"])
     assert r.status == "verified" and all(c.ok is True for c in r.checks)
-    assert [c.name for c in r.checks] == ["sport", "league", "start_time", "teams", "settlement", "complementary"]
+    assert [c.name for c in r.checks] == ["sport", "league", "event_date", "start_time", "teams", "settlement", "complementary"]
     legs = {(l.venue, l.market, l.side): l.pays_on for l in r.pairs[0].legs}
     assert legs[("pm", "aec-nba-was-mia-2026-12-03", "yes")] == "A" and legs[("pm", "aec-nba-was-mia-2026-12-03", "no")] == "B"
     assert legs[("kalshi", "KXNBAGAME-26DEC03WASMIA-WAS", "yes")] == "A" and legs[("kalshi", "KXNBAGAME-26DEC03WASMIA-WAS", "no")] == "B"
@@ -253,15 +253,45 @@ def nfl(pm_rules=PM_NFL, k_rules=K_NFL):
     return run(kev, pev, ["Football"])
 
 
-def test_nfl_pair_is_complementary_when_both_venues_pay_half_on_a_tie():
+def test_nfl_moneyline_tie_is_an_unhedged_risk():
     r = nfl()
-    assert r.status == "verified", r.reason
-    assert "$0.50" in r.checks[-1].detail
+    assert r.status == "review", r.reason
+    assert r.pairs, "the legs stay visible so a human can review them"
+    tie = next(c for c in r.checks if c.name == "tie_risk")
+    assert tie.ok is None and "unhedged" in tie.detail.lower()
+    assert "guaranteed" in tie.detail.lower()
+    assert all(c.ok is not False for c in r.checks)
     legs = {(l.venue, l.market, l.side): l.pays_on for l in r.pairs[0].legs}
     assert legs[("kalshi", "KXNFLGAME-26DEC03KCLAR-KC", "yes")] == "A"            # Chiefs are the Polymarket YES side
     assert legs[("kalshi", "KXNFLGAME-26DEC03KCLAR-LAR", "yes")] == "B"
     assert M.team_match("nfl", ("Los Angeles Rams",), "Los Angeles C") is None
     assert M.team_match("nfl", ("New York Jets",), "New York G") is None
+
+
+def test_same_city_names_never_match_across_sports():
+    """Boston/Chicago on the NHL card is not the NBA game, even when the names and the clock agree."""
+    kev = kalshi_event("KXNHLGAME", [("BOS", "Boston"), ("CHI", "Chicago")], sport_key="hockey_team",
+                       code="26DEC03BOSCHI")
+    pev = pm_moneyline("nba", ("Boston Celtics", "bos"), ("Chicago Bulls", "chi"))
+    r = run(kev, pev, ["Hockey"])
+    assert r.status == "rejected" and r.pairs == []
+    assert r.checks[-1].name == "sport"
+    assert "hockey" in r.checks[-1].detail and "basketball" in r.checks[-1].detail
+    # the names would be tempting inside one league table; that is not permission to cross sports
+    assert M.team_match("nba", ("Boston Celtics",), "Boston") == "alias"
+    assert M.team_match("nhl", ("Boston Bruins",), "Boston") == "alias"
+    assert M.team_match("nhl", ("Boston Celtics",), "Boston") is None
+
+
+def test_same_teams_on_a_different_event_date_are_rejected():
+    kev = kalshi_event("KXNBAGAME", [("WAS", "Washington"), ("MIA", "Miami")], code="26DEC10WASMIA")
+    pev = pm_moneyline("nba", ("Washington Wizards", "was"), ("Miami Heat", "mia"))
+    r = run(kev, pev, ["Basketball"])
+    assert r.status == "rejected" and r.pairs == []
+    assert r.checks[-1].name == "event_date"
+    assert "2026-12-10" in r.checks[-1].detail and "2026-12-03" in r.checks[-1].detail
+    assert M.game_event_date(M.kalshi_game(kev)).isoformat() == "2026-12-10"
+    assert M.slug_event_date(pev["slug"]).isoformat() == "2026-12-03"
 
 
 def test_nfl_pair_rejected_when_tie_rules_differ():

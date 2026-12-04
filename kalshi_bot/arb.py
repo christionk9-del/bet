@@ -5,10 +5,12 @@ happens: "pays if A" on one venue plus "pays if not A" on the other. If both cos
 than $1 combined, after both taker fees, the difference is locked in at settlement.
 
 Matched market families
-  * Game winners: matched by kalshi_bot/matcher.py. A pair needs the same sport and league
-    (explicit map; unknown never matches), start times within a tolerance, both teams
-    matched on full names or curated aliases, and settlement terms that agree on both
-    venues. Pairs the matcher cannot fully verify are "review": paper only, never traded.
+  * Game winners: matched by kalshi_bot/matcher.py. A pair needs the same sport, the same
+    league (explicit map; unknown never matches) and the same event date. Team names alone
+    never match a different sport or a different date. Start times must sit within a
+    tolerance, both teams must match on full names or curated aliases, and settlement
+    terms must agree. An NFL moneyline tie is flagged as unhedged and stays "review".
+    Pairs the matcher cannot fully verify are paper only, never traded.
   * BTC/ETH/SOL/XRP 15-minute Up/Down (off by default): identical contracts; the bot also
     requires Kalshi's floor_strike == Polymarket's priceToBeat.
 
