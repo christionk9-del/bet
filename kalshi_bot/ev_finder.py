@@ -129,14 +129,35 @@ def _local_date(dt):
     return dt.astimezone(ZoneInfo("America/New_York")).date()
 
 
+def odds_sport(series):
+    """Odds API sport key for a Kalshi series, or None. Longer prefixes win
+    (KXNCAAF before anything shorter). Unknown series never match by team name."""
+    series = series or ""
+    for prefix, key in sorted(SPORTS.items(), key=lambda kv: -len(kv[0])):
+        if series.startswith(prefix):
+            return key
+    return None
+
+
 def match_market(market, event, lines):
-    """Return fair P(YES) for a Kalshi market, or None if no exact sharp match."""
+    """Return fair P(YES) for a Kalshi market, or None if no exact sharp match.
+
+    Team names are not enough. The sharp line must be the same sport (and therefore
+    the same league: basketball_nba is not americanfootball_nfl), and the same
+    US-Eastern event date as the Kalshi ticker.
+    """
     gd = game_date(event.get("event_ticker", market["ticker"]))
     if gd is None:
+        return None
+    series = event.get("series_ticker", market["ticker"].split("-")[0])
+    want = odds_sport(series)
+    if want is None:
         return None
     title = f"{event.get('title', '')} {market.get('title', '')}"
     games = {}
     for ln in lines:
+        if ln.sport != want:
+            continue
         if _local_date(ln.commence) != gd:
             continue
         if team_match_in_title(title, ln.home) and team_match_in_title(title, ln.away):
@@ -144,7 +165,6 @@ def match_market(market, event, lines):
     if len(games) != 1:
         return None
     (home, away, _), glines = next(iter(games.items()))
-    series = event.get("series_ticker", market["ticker"].split("-")[0])
     sub = market.get("yes_sub_title") or market.get("subtitle") or ""
 
     if series.endswith("GAME"):

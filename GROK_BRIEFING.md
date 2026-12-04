@@ -12,9 +12,10 @@ Base: `https://raw.githubusercontent.com/christionk9-del/bet/main/`
   costs less than $1.00 per pair after both fees and a slippage allowance.
 - Leagues: men's only. NFL, college football, NBA and men's college basketball by default.
   Women's leagues and any game marked women's are rejected.
-- Matcher (https://raw.githubusercontent.com/christionk9-del/bet/main/kalshi_bot/matcher.py): a pair is "verified" only when sport, league, start time
-  (within 3 hours), BOTH full team names and both venues' settlement rules all agree. Unknown sport
-  never matches. Anything not fully verified is "needs review" and is never traded.
+- Matcher (https://raw.githubusercontent.com/christionk9-del/bet/main/kalshi_bot/matcher.py): a pair is "verified" only when sport, league, event date
+  (ticker or slug, not just team names), start time (within 3 hours), BOTH full team names and both venues' settlement rules all agree. Unknown sport
+  never matches. A different sport or a different date with the same team names is rejected. NFL moneyline ties are an unhedged risk: flagged and left in
+  review, never traded live, never called guaranteed. Anything else not fully verified is "needs review" and is never traded.
 - Safety (https://raw.githubusercontent.com/christionk9-del/bet/main/kalshi_bot/arb.py): paper by default; live needs the --live flag AND ARB_ENABLE_LIVE=yes.
   Max stake per arb, max open exposure, daily stake cap, daily loss limit, kill switch, and a verified
   unwind if only one leg fills.

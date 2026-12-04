@@ -6,11 +6,15 @@ paper run can show why a candidate passed or failed.
   1. sport known on BOTH venues (explicit league map; unknown never equals unknown)
   2. same sport, and the venue's own metadata does not contradict the map
   3. same league / competition
-  4. start times within a tolerance (default 3 hours)
-  5. BOTH teams match on the full normalized name or a curated alias (never city alone)
-  6. settlement terms parsed from both venues' rule text agree (scope, draws, reschedule
+  4. same event date (Kalshi ticker date or Polymarket slug date; team names are not enough)
+  5. start times within a tolerance (default 3 hours)
+  6. BOTH teams match on the full normalized name or a curated alias (never city alone,
+     and never across sports)
+  7. settlement terms parsed from both venues' rule text agree (scope, draws, reschedule
      window, void handling)
-  7. the YES/NO legs are complementary: one pays exactly when the other loses
+  8. the YES/NO legs are complementary: one pays exactly when the other loses.
+     An NFL moneyline tie is an unhedged residual: the pair is flagged and stays
+     "review", never "verified".
 
 Result status: "verified" (may trade live), "review" (paper only, needs a human) or
 "rejected".
@@ -398,6 +402,46 @@ def _ts(s):
     return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
 
 
+_MONTHS = {m: i for i, m in enumerate("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(), 1)}
+_TICKER_DATE = re.compile(r"-(\d{2})([A-Z]{3})(\d{2})")
+_SLUG_DATE = re.compile(r"(20\d{2})-(\d{2})-(\d{2})")
+
+
+def ticker_event_date(text):
+    """'KXNBAGAME-26DEC03WASMIA' -> date(2026, 12, 3). None when the ticker has no date."""
+    from datetime import date
+    m = _TICKER_DATE.search(text or "")
+    if not m or m.group(2) not in _MONTHS:
+        return None
+    try:
+        return date(2000 + int(m.group(1)), _MONTHS[m.group(2)], int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def slug_event_date(text):
+    """'nba-was-mia-2026-12-03' -> date(2026, 12, 3). None when the slug has no date."""
+    from datetime import date
+    m = _SLUG_DATE.search(text or "")
+    if not m:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def game_event_date(game):
+    """The venue's own event date. Ticker or slug wins; the Eastern start date is only a fallback.
+    Two games are not the same event just because the team names match."""
+    d = ticker_event_date(game.id) if game.venue == "kalshi" else slug_event_date(game.id)
+    if d:
+        return d
+    if game.start:
+        return game.start.astimezone(ET).date()
+    return None
+
+
 def _kalshi_start(market):
     """(start, exact, alternates). Kalshi has no start field: read it from the rule text when the
     time is given, otherwise estimate from expiry (start + about 3h) and close (start + 48h)."""
@@ -546,7 +590,17 @@ def match_game(kg, pg, start_tolerance_hours=3.0, mens_only=True):
     if mens_only and (is_womens(kg) or is_womens(pg)):
         return fail("mens_only", f"women's game ({kg.title} / {pg.title}); only men's sports are scanned")
 
-    # 4: start time
+    # 4: event date. Same city or nickname on another sport, or the next time those teams play,
+    # is not this game. A 3-hour start window is not a substitute for the date on the ticker/slug.
+    kd, pd_ = game_event_date(kg), game_event_date(pg)
+    if not kd or not pd_:
+        return fail("event_date", f"event date missing (kalshi {kd or 'unknown'}, polymarket {pd_ or 'unknown'})")
+    if kd != pd_:
+        return fail("event_date", f"kalshi {kd.isoformat()} vs polymarket {pd_.isoformat()}; "
+                                  "matching team names do not make these the same event")
+    checks.append(Check("event_date", True, kd.isoformat()))
+
+    # 5: start time
     if not kg.start or not pg.start:
         return fail("start_time", "start time missing")
     gaps = [abs((s - pg.start).total_seconds()) / 3600 for s in (kg.start, *kg.start_alts)]
@@ -589,8 +643,17 @@ def match_game(kg, pg, start_tolerance_hours=3.0, mens_only=True):
             Leg("pm", pg.moneyline, "yes", "A"), Leg("pm", pg.moneyline, "no", "B"),
             Leg("kalshi", ka, "yes", "A"), Leg("kalshi", ka, "no", "B"),
             Leg("kalshi", kb, "yes", "B"), Leg("kalshi", kb, "no", "A")]))
-        checks.append(Check("complementary", True, "a tie pays $0.50 + $0.50 on the two legs, so every outcome pays $1.00"
-                            if draw_possible else "no draw possible: A wins / B wins cover every outcome"))
+        if draw_possible:
+            # Both texts can say a tie pays $0.50 a side. That is NOT a locked $1: a tie is a
+            # third outcome, and the two venues can settle it differently. Flag it and stay in
+            # review so live mode never treats the pair as covered.
+            checks.append(Check("complementary", True,
+                                "tie wording is $0.50 per side on both texts; that is not a locked payout"))
+            checks.append(Check("tie_risk", None,
+                                "NFL moneyline tie is an unhedged risk and is flagged, not traded live. "
+                                "Do not describe this pair as guaranteed."))
+        else:
+            checks.append(Check("complementary", True, "no draw possible: A wins / B wins cover every outcome"))
     elif pg.shape == "three_way" and kg.shape == "three_way":
         both = lambda label, pslug, ktick: Matched(label, [
             Leg("pm", pslug, "yes", "A"), Leg("pm", pslug, "no", "B"),

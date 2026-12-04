@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from kalshi_bot import arb
+from kalshi_bot import arb, fees
 
 
 def test_fees_and_rebate():
@@ -104,6 +104,31 @@ def test_stake_split_is_equal_contracts_floored_to_both_books():
     assert sum(q for _, q in fa) == sum(q for _, q in fb) == n == 7
     o2 = arb.price_pair("x", a, [arb.Level(0.40, 50)], b, [arb.Level(0.40, 3.5)], cfg)
     assert o2.n == 3
+
+
+def test_kalshi_fee_rounds_up_to_the_cent_and_stake_split():
+    # 0.07 * p * (1 - p) per contract, rounded UP to the next cent on the whole order
+    assert fees.taker_fee_cents(1, 50) == 2          # 1.75c -> 2c
+    assert fees.taker_fee_cents(1, 10) == 1          # 0.63c -> 1c
+    assert fees.taker_fee_cents(100, 50) == 175      # 175.0c stays 175c
+    assert fees.taker_fee_cents(3, 40) == 6          # 0.07*3*0.4*0.6 = 5.04c -> 6c
+    assert fees.taker_fee_cents(0, 50) == 0
+    assert arb.kalshi_fee(1, 0.50) == 0.02
+    assert arb.kalshi_fee(10, 0.50) == fees.fee_dollars(10, 0.50)
+    assert abs(fees.fee_dollars(10, 0.46) - 0.18) < 1e-9   # 0.07*10*0.46*0.54 = 17.388c -> 18c
+    q = fees.pair_quote(10, 0.46, 0.50, rate_b=0.02)
+    assert q["contracts"] == 10
+    assert q["fee_a"] == fees.fee_dollars(10, 0.46)
+    assert q["fee_b"] == fees.fee_dollars(10, 0.50, 0.02)
+    assert abs(q["stake_a"] - (10 * 0.46 + q["fee_a"])) < 1e-9
+    assert abs(q["stake_b"] - (10 * 0.50 + q["fee_b"])) < 1e-9
+    assert q["stake_a"] != q["stake_b"]                       # equal contracts, unequal dollars
+    assert abs(q["cost"] - (q["stake_a"] + q["stake_b"])) < 1e-9
+    assert abs(q["edge"] - (10 - q["cost"])) < 1e-9
+    assert abs(q["edge_pct"] - (q["edge"] / 10 * 100)) < 1e-9
+    assert abs(q["net_per_pair"] - q["cost"] / 10) < 1e-9
+    tight = fees.pair_quote(10, 0.49, 0.50, rate_b=0.02)
+    assert tight["fee_a"] == 0.18 and tight["edge"] < 0   # 49c + 50c does not clear both fees
 
 
 def test_config_reads_env_overrides(monkeypatch):
