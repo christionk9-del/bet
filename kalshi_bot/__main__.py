@@ -1,6 +1,7 @@
 """CLI.  python -m kalshi_bot setup | paper-run | paper-report | arb | ...  (run with -h for all)"""
 import argparse
 import json
+import os
 import sys
 
 from . import envfile
@@ -284,6 +285,29 @@ def cmd_trades(a):
         print(fh.read())
 
 
+def cmd_ev_trade(a):
+    from .arb import LIVE_ENV, live_enabled
+    from .ev_trader import EVConfig, EVTrader
+    live = bool(a.live)
+    cfg = EVConfig.from_env(live=live, min_ev=a.min_ev, max_stake=a.max_stake, daily_cap=a.daily_cap)
+    if not os.environ.get("ODDS_API_KEY"):
+        sys.exit("ev-trade needs ODDS_API_KEY (free key at the-odds-api.com) for sharp-book fair odds.")
+    kalshi = None
+    if live:
+        if not live_enabled():
+            sys.exit(f"Live trading needs both --live and {LIVE_ENV}=yes in the environment. Nothing was sent.")
+        if cfg.require_grok and not os.environ.get("XAI_API_KEY"):
+            sys.exit("Live EV bets need Grok's check: set XAI_API_KEY (console.x.ai), or ARB_EV_REQUIRE_GROK=no.")
+        from .client import KalshiClient
+        if not CONFIG.key_id:
+            sys.exit("Live EV bets need KALSHI_KEY_ID and KALSHI_PRIVATE_KEY_PATH.")
+        kalshi = KalshiClient()
+    try:
+        EVTrader(cfg, kalshi=kalshi).run(every_minutes=a.every, minutes=a.minutes)
+    except KeyboardInterrupt:
+        print("[stop]")
+
+
 def cmd_arb_report(a):
     from .arb import report
     report()
@@ -350,6 +374,14 @@ def main():
     su.add_argument("--check", action="store_true", help="only re-check the keys in .env (read-only)")
     su.set_defaults(f=cmd_setup)
     sp.add_parser("arb-report").set_defaults(f=cmd_arb_report)
+    et = sp.add_parser("ev-trade", help="auto-bet Kalshi lines with EV >= 25%% vs sharp odds, Grok-checked (paper unless --live)")
+    et.add_argument("--live", action="store_true", help="real orders; also needs ARB_ENABLE_LIVE=yes")
+    et.add_argument("--min-ev", type=float, default=None, help="minimum EV, 0.25 = 25%%")
+    et.add_argument("--max-stake", type=float, default=None, help="max dollars per bet (default 1)")
+    et.add_argument("--daily-cap", type=float, default=None, help="max dollars bet per day (default 5)")
+    et.add_argument("--every", type=float, default=None, help="repeat every N minutes (default: one pass)")
+    et.add_argument("--minutes", type=float, default=None, help="stop after N minutes")
+    et.set_defaults(f=cmd_ev_trade)
     tr = sp.add_parser("trades", help="trade log with P&L (settles finished games); --watch shows new trades live")
     tr.add_argument("--watch", action="store_true", help="print each new trade as it happens")
     tr.add_argument("--db", default="data/arb.sqlite"); tr.add_argument("--csv", default="scans/trades.csv")

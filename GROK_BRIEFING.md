@@ -20,8 +20,12 @@ Base: `https://raw.githubusercontent.com/christionk9-del/bet/main/`
   unwind if only one leg fills.
 - Results so far: paper scans have found 0 verified locks under $1.00 after fees. No real order has
   been placed yet.
-- License: all rights reserved (https://raw.githubusercontent.com/christionk9-del/bet/main/LICENSE). Public to read; using or copying it needs the owner's
-  written permission. No warranty. Not financial advice.
+- High-EV auto bets (https://raw.githubusercontent.com/christionk9-del/bet/main/kalshi_bot/ev_trader.py): bets a single Kalshi side when EV
+  vs devigged Pinnacle odds is 25%+ (your EV formula), EV is under 60% (above = suspect), and YOU rate it
+  BET on line 1 in your usual format. The bot calls you through the xAI API with grok_thorp_prompt_short.md.
+  Be strict: a 25%+ gap is usually a stale line, an injury the market knows about, or a wrong match.
+- License: free personal use (https://raw.githubusercontent.com/christionk9-del/bet/main/LICENSE). Selling it or running it as a paid
+  service needs the owner's written permission. No warranty. Not financial advice.
 - Research behind the numbers in section 3: https://raw.githubusercontent.com/christionk9-del/bet/main/docs/RESEARCH.md
 
 ## 1. Your role and rules (read first)

@@ -35,6 +35,8 @@ SECTIONS = [
     ("Live switch: real orders need this = yes AND the --live flag (./start.sh live)", ["ARB_ENABLE_LIVE"]),
     ("Leagues (men's only)", ["ARB_LEAGUES"]),
     ("Limits", [k for k, _, _ in STARTER_LIMITS]),
+    ("High-EV auto bets (python -m kalshi_bot ev-trade)", ["ODDS_API_KEY", "XAI_API_KEY", "ARB_EV_MIN",
+                                                            "ARB_EV_MAX_STAKE", "ARB_EV_DAILY_CAP", "ARB_EV_DAILY_LOSS_LIMIT"]),
 ]
 CRON_MARK = "# kalshi-pm-arb (added by setup)"
 

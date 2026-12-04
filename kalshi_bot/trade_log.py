@@ -4,6 +4,9 @@ Every trade the bot makes (paper fills and real fills) is copied from data/arb.s
 CSV ledger that lives in the repo (scans/trades.csv), so it survives between runs, and is shown
 as scans/trades.md with totals.
 
+EV bets (kalshi_bot/ev_trader.py) are single Kalshi positions: they win n - cost or lose the
+cost. Their "locked" column holds the expected profit at the sharp-book fair probability.
+
 Settlement: an arb holds one side on each venue, so it pays $1.00 per contract whichever team
 wins. Once the Kalshi leg's market is finalized as "yes" or "no", the trade's P&L is
 contracts - cost (fees included in cost). Anything else (void, unknown) is flagged to check by
@@ -19,7 +22,7 @@ import time
 from datetime import datetime, timezone
 
 COLUMNS = ["id", "time_utc", "mode", "game", "leg_a", "leg_b", "contracts", "cost", "locked_profit",
-           "status", "kalshi_market", "closes_utc", "settled", "result", "pnl"]
+           "status", "kalshi_market", "closes_utc", "settled", "result", "pnl", "type", "side"]
 # Rows that are trades (money in, or would be in paper). Paper counts only if the price was
 # still there one second later, the same rule the paper report uses.
 TRADE_SQL = ("SELECT id, ts, mode, pair, a_venue, a_market, a_side, a_limit, b_venue, b_market, b_side, b_limit, n, "
@@ -43,8 +46,8 @@ def from_db(db):
     con = sqlite3.connect(db)
     try:
         rows = con.execute(TRADE_SQL).fetchall()
-    except sqlite3.OperationalError:          # older database without the newer columns
-        return []
+    except sqlite3.OperationalError:          # no arb table, or an older one without the newer columns
+        rows = []
     out = []
     for (_id, ts, mode, pair, av, am, aside, alim, bv, bm, bside, blim, n, cost, profit, status, realized,
          closes, _p) in rows:
@@ -58,6 +61,21 @@ def from_db(db):
             r.update(settled="yes", result="unwound (closed early)", pnl=round(realized or 0, 2))
         elif status == "unwind_failed":
             r.update(result="ONE LEG STILL OPEN: close it by hand")
+        r["type"] = "arb"
+        out.append(r)
+    try:
+        ev_rows = con.execute("SELECT ts, mode, title, market, side, price, n, stake, fair, ev, status, result, pnl, grok "
+                              "FROM ev_bets WHERE status IN ('paper','filled')").fetchall()
+    except sqlite3.OperationalError:          # no EV bets table yet
+        ev_rows = []
+    for ts, mode, title, market, side, price, n, stake, fair, ev, status, result, pnl, grok in ev_rows:
+        r = {"id": f"ev-{mode}-{int(ts)}-{market}", "time_utc": _utc(ts), "mode": mode, "game": title or market,
+             "leg_a": f"kalshi {market} {side.upper()} @{price:.3f}", "leg_b": f"fair {fair:.1%}, EV {ev:+.0%}",
+             "contracts": n, "cost": round(stake, 2), "locked_profit": round(n * fair - stake, 2),
+             "status": "EV paper bet" if status == "paper" else "EV bet filled", "kalshi_market": market,
+             "closes_utc": "", "settled": "", "result": "", "pnl": "", "type": "ev", "side": side}
+        if pnl is not None:
+            r.update(settled="yes", result=f"Kalshi {result}", pnl=round(pnl, 2))
         out.append(r)
     return out
 
@@ -109,7 +127,11 @@ def settle(rows, lookup=None, now=None):
             continue
         if not done:
             continue
-        if result in ("yes", "no"):
+        if result in ("yes", "no") and r.get("type") == "ev":
+            won = result == r.get("side")
+            pnl = float(r["contracts"]) - float(r["cost"]) if won else -float(r["cost"])
+            r.update(settled="yes", result=f"Kalshi {result} ({'won' if won else 'lost'})", pnl=round(pnl, 2))
+        elif result in ("yes", "no"):
             r.update(settled="yes", result=f"Kalshi {result}", pnl=round(float(r["contracts"]) - float(r["cost"]), 2))
         else:
             r.update(settled="check", result=f"Kalshi result '{result or 'none'}' (void?): check both venues by hand")
@@ -147,7 +169,7 @@ def render(rows, generated=None):
     for label, key, fmt in [("Trades", "trades", "{:.0f}"), ("Settled", "settled", "{:.0f}"),
                             ("Open (game not settled)", "open", "{:.0f}"), ("Staked", "staked", "${:.2f}"),
                             ("**Realized P&L**", "realized", "**${:+.2f}**"), ("Wins / losses", None, None),
-                            ("Locked profit still open", "locked_open", "${:+.2f}"),
+                            ("Locked (arb) / expected (EV) profit still open", "locked_open", "${:+.2f}"),
                             ("Stuck legs to close by hand", "stuck", "{:.0f}")]:
         if key is None:
             cells = [f"{s[m]['wins']} / {s[m]['losses']}" for m in ("live", "paper")]
@@ -168,13 +190,14 @@ def render(rows, generated=None):
         out.append("No trades yet. The bot only trades when both sides of a verified match cost less than "
                    "$1.00 per pair after fees and slippage, which has been rare.")
     else:
-        out += ["| time (UTC) | mode | game | leg A | leg B | contracts | cost | locked | status | result | P&L |",
+        out += ["| time (UTC) | mode | game | leg A | leg B / EV | contracts | cost | locked or expected | status | result | P&L |",
                 "|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in sorted(rows, key=lambda r: r["time_utc"], reverse=True)[:500]:
             pnl = f"${_num(r['pnl']):+.2f}" if r.get("pnl") not in ("", None) else "open"
             out.append(f"| {r['time_utc']} | {r['mode']} | {r['game']} | {r['leg_a']} | {r['leg_b']} | {r['contracts']} | "
                        f"${_num(r['cost']):.2f} | ${_num(r['locked_profit']):+.2f} | {r['status']} | {r.get('result', '')} | {pnl} |")
-    out += ["", "Locked profit is what the pair pays ($1.00 per contract) minus cost and fees. It becomes realized "
+    out += ["", "EV bets are single bets: they can lose. Their expected profit uses the sharp-book fair probability.",
+            "Locked profit is what the pair pays ($1.00 per contract) minus cost and fees. It becomes realized "
             "P&L when the game settles. A void or a settlement difference between venues can change it."]
     return "\n".join(out) + "\n"
 
