@@ -1,6 +1,6 @@
 # Trade log and P&L
 
-Updated 2026-12-03 23:32 UTC. Newest first. Paper trades are simulated: no money moved.
+Updated 2026-12-04 04:35 UTC. Newest first. Paper trades are simulated: no money moved.
 
 | | Live (real money) | Paper (simulated) |
 |---|---|---|
